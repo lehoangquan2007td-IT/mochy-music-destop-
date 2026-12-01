@@ -145,6 +145,13 @@ pub struct AudioLab {
     pub spatial: SpatialSettings,
     /// User-saved EQ presets (Android `presets` key).
     pub user_presets: Vec<crate::eq::UserEqPreset>,
+    // ---- Audio Lab mixer (Android fx engine, 2dd95d71 / 5f0b55d0) ----
+    /// Buses, sends and effect chains of the mixer.
+    #[serde(default)]
+    pub mixer: crate::mixer::MixerSettings,
+    /// Whole mixes saved under a name.
+    #[serde(default)]
+    pub mixer_presets: Vec<crate::mixer::MixPreset>,
 }
 
 impl Default for AudioLab {
@@ -165,6 +172,8 @@ impl Default for AudioLab {
             reverb: ReverbSettings::default(),
             spatial: SpatialSettings::default(),
             user_presets: Vec::new(),
+            mixer: crate::mixer::MixerSettings::default(),
+            mixer_presets: Vec::new(),
         }
     }
 }
@@ -183,6 +192,26 @@ pub struct ReverbSettings {
     pub pre_delay_ms: f32,
     pub low_cut_hz: f32,
     pub preset_id: String,
+    // ---- reverb engines (Android fx/reverb: Space, Progenitor 2) ----
+    /// Which room runs: the classic Freeverb above, Space or Progenitor.
+    #[serde(default)]
+    pub engine: ReverbEngine,
+    /// Space knobs in the effect's own order (empty = its defaults).
+    #[serde(default)]
+    pub space: Vec<f32>,
+    /// Progenitor 2 knobs in the effect's own order (empty = its defaults).
+    #[serde(default)]
+    pub progenitor: Vec<f32>,
+}
+
+/// The reverb card's engines; Classic is the original Freeverb room.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ReverbEngine {
+    #[default]
+    Classic,
+    Space,
+    Progenitor,
 }
 
 impl Default for ReverbSettings {
@@ -198,6 +227,9 @@ impl Default for ReverbSettings {
             pre_delay_ms: 12.0,
             low_cut_hz: 180.0,
             preset_id: "room".into(),
+            engine: ReverbEngine::Classic,
+            space: Vec::new(),
+            progenitor: Vec::new(),
         }
     }
 }
@@ -230,6 +262,7 @@ impl ReverbSettings {
             pre_delay_ms: p.7,
             low_cut_hz: p.8,
             preset_id: p.0.into(),
+            ..Self::default()
         })
     }
 }

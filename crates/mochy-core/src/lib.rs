@@ -9,6 +9,8 @@ pub mod eq;
 pub mod error;
 pub mod ids;
 pub mod integrations;
+// ---- Audio Lab mixer (Android fx engine) ----
+pub mod mixer;
 pub mod models;
 pub mod player_look;
 pub mod settings;
