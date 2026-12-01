@@ -159,7 +159,8 @@ pub fn strip_sign_ins(settings: &str) -> Result<String, String> {
 
 /// Restored settings that came without sign-ins keep the ones this PC has
 /// (only where the backup's are blank). A Last.fm account whose session is
-/// kept also keeps its username.
+/// kept also keeps its username. The ListenBrainz account follows this PC's
+/// token file (which a backup without sign-ins doesn't replace).
 pub fn merge_sign_ins(restored: &str, current: Option<&str>) -> Result<String, String> {
     let mut v: Value = serde_json::from_str(restored).map_err(|e| format!("settings.json can't be read: {e}"))?;
     let Some(cur) = current.and_then(|c| serde_json::from_str::<Value>(c).ok()) else {
@@ -179,6 +180,13 @@ pub fn merge_sign_ins(restored: &str, current: Option<&str>) -> Result<String, S
                 }
             }
         }
+    }
+    let lb_path = ["integrations", "scrobble", "listenbrainz"];
+    let current_lb = lb_path.iter().try_fold(&cur, |c, k| c.get(*k)).cloned();
+    if let Some(lb) = current_lb.filter(|lb| lb.get("username").and_then(Value::as_str).is_some_and(|u| !u.is_empty()))
+        && let Some(scrobble) = get_path_mut(&mut v, &lb_path[..2]).and_then(Value::as_object_mut)
+    {
+        scrobble.insert("listenbrainz".into(), lb);
     }
     serde_json::to_string_pretty(&v).map_err(|e| e.to_string())
 }
@@ -583,6 +591,15 @@ mod tests {
         // a backup that carries its own session isn't overwritten
         let kept: Value = serde_json::from_str(&merge_sign_ins(SETTINGS, Some(&current)).unwrap()).unwrap();
         assert_eq!(kept["integrations"]["scrobble"]["lastfm"]["session_key"], "SK");
+        // ListenBrainz follows this PC's token: its account stays
+        let here = SETTINGS.replace("\"lb\"", "\"here\"");
+        let lb: Value = serde_json::from_str(&merge_sign_ins(&stripped, Some(&here)).unwrap()).unwrap();
+        assert_eq!(lb["integrations"]["scrobble"]["listenbrainz"]["username"], "here");
+        // not signed in here: the backup's name stays (the card asks for the token again)
+        let none_here = SETTINGS.replace("\"lb\"", "\"\"");
+        let lb2: Value = serde_json::from_str(&merge_sign_ins(&stripped, Some(&none_here)).unwrap()).unwrap();
+        assert_eq!(lb2["integrations"]["scrobble"]["listenbrainz"]["username"], "lb");
+
     }
 
     #[test]
