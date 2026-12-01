@@ -209,12 +209,34 @@ impl ScrobbleAccount {
     }
 }
 
-/// Scrobbling (Android `lastfm*`, `librefm*`, `scrobble*` keys).
+// --- ListenBrainz (Android c1f4d258) ---
+/// The ListenBrainz account. The user token itself is a secret: it is kept
+/// DPAPI-encrypted in `listenbrainz_token.bin` (mochy-storage `secrets`),
+/// never in this settings file. Signed in = a username here and a token there.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct ListenBrainzAccount {
+    /// User name ListenBrainz gave back for the token; empty = signed out.
+    pub username: String,
+    /// Scrobbling on or paused, with the account kept either way.
+    pub enabled: bool,
+}
+
+impl ListenBrainzAccount {
+    /// Name of the encrypted secret holding the user token.
+    pub const TOKEN_SECRET: &str = "listenbrainz_token";
+}
+// --- end ListenBrainz ---
+
+/// Scrobbling (Android `lastfm*`, `librefm*`, `listenbrainz*`, `scrobble*` keys).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ScrobbleSettings {
     pub lastfm: ScrobbleAccount,
     pub librefm: ScrobbleAccount,
+    /// ListenBrainz (token stored encrypted elsewhere, see [`ListenBrainzAccount`]).
+    #[serde(default)]
+    pub listenbrainz: ListenBrainzAccount,
     /// `lastfmUseNowPlaying` (default on).
     pub use_now_playing: bool,
     /// `lastfmUseSendLikes`: a like here becomes a love there (default off).
@@ -238,6 +260,7 @@ impl Default for ScrobbleSettings {
         Self {
             lastfm: ScrobbleAccount::default(),
             librefm: ScrobbleAccount::default(),
+            listenbrainz: ListenBrainzAccount::default(),
             use_now_playing: true,
             send_likes: false,
             delay_percent: Self::DEFAULT_PLAYED_FRACTION,
@@ -267,5 +290,9 @@ mod tests {
         assert!(partial.discord.enabled);
         assert_eq!(partial.discord.refresh_seconds, 3);
         assert_eq!(partial.scrobble.delay_seconds, 240);
+        // Settings from before ListenBrainz load signed out of it.
+        let old: IntegrationSettings = serde_json::from_str(r#"{"scrobble":{"lastfm":{"username":"me"}}}"#).unwrap();
+        assert_eq!(old.scrobble.listenbrainz, ListenBrainzAccount::default());
+        assert_eq!(old.scrobble.lastfm.username, "me");
     }
 }

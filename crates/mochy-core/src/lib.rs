@@ -13,5 +13,8 @@ pub mod models;
 pub mod player_look;
 pub mod settings;
 pub mod download_settings;
+// --- backups (Settings → Backup & restore) ---
+pub mod backup_settings;
+// --- end backups ---
 
 pub use error::{CoreError, Result};

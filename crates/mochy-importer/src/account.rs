@@ -7,7 +7,9 @@
 //!
 //! - Spotify: the Web API (`api.spotify.com/v1`) with a bearer token — the
 //!   upstream fallback path. (Upstream's primary path replays the web player's
-//!   private GraphQL queries; that is not ported.)
+//!   private GraphQL queries; that is not ported.) A playlist the Web API
+//!   refuses falls back to `/items`, then to the public embed page
+//!   (Android 470861f2).
 //! - Apple Music: developer token (bearer) + music-user token.
 //! - Tidal: the web player's bearer token; user id/country from `/sessions`
 //!   or the token's own claims.
@@ -141,27 +143,74 @@ async fn get(http: &reqwest::Client, url: &str, headers: &[(String, String)], se
     Ok(Resp { status, body, retry_after })
 }
 
+/// A failed read and the HTTP status behind it (None: network / unreadable).
+struct HttpError {
+    status: Option<u16>,
+    err: ImportError,
+}
+
 /// A library read: waits out rate limits and turns failures into messages a
 /// user can act on. None for a 404 when `not_found_as_none`.
 async fn get_json(http: &reqwest::Client, url: &str, headers: &[(String, String)], service: &str, not_found_as_none: bool) -> ImportResult<Option<Value>> {
+    get_json_status(http, url, headers, service, not_found_as_none).await.map_err(|e| e.err)
+}
+
+/// [`get_json`] keeping the status, so callers can pick a fallback.
+async fn get_json_status(
+    http: &reqwest::Client,
+    url: &str,
+    headers: &[(String, String)],
+    service: &str,
+    not_found_as_none: bool,
+) -> Result<Option<Value>, HttpError> {
+    let fail = |status: Option<u16>, m: String| HttpError { status, err: err(m) };
     for attempt in 0..MAX_ATTEMPTS {
-        let r = get(http, url, headers, service).await?;
+        let r = get(http, url, headers, service).await.map_err(|e| HttpError { status: None, err: e })?;
         match r.status {
             200..=299 => {
-                return serde_json::from_str(&r.body).map(Some).map_err(|_| err(format!("{service} sent something we couldn't read.")));
+                return serde_json::from_str(&r.body).map(Some).map_err(|_| fail(Some(r.status), format!("{service} sent something we couldn't read.")));
             }
             429 | 502 | 503 => {
                 let wait = r.retry_after.unwrap_or(2u64 << attempt).clamp(1, 30);
                 tokio::time::sleep(Duration::from_secs(wait)).await;
             }
-            401 => return Err(err(format!("{service} turned the token down (signed out or expired). Copy a fresh one."))),
+            401 => return Err(fail(Some(401), format!("{service} turned the token down (signed out or expired). Copy a fresh one."))),
             404 if not_found_as_none => return Ok(None),
-            403 => return Err(err(format!("{service} won't share this one (403)."))),
-            s => return Err(err(format!("{service} answered with an error ({s})."))),
+            403 => return Err(fail(Some(403), format!("{service} won't share this one (403)."))),
+            s => return Err(fail(Some(s), format!("{service} answered with an error ({s})."))),
         }
     }
-    Err(err(format!("{service} is busy right now. Try again in a minute.")))
+    Err(fail(Some(429), format!("{service} is busy right now. Try again in a minute.")))
 }
+
+// --- Spotify import fixes (Android 470861f2) ---
+/// What to try after a Spotify playlist read failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SpotifyNext {
+    /// Newer Web API tiers refuse `/playlists/{id}/tracks` (403/404) and
+    /// expect `/items` instead.
+    TryItems,
+    /// Public playlists still import through the embed page under heavy API
+    /// limits (first 100 songs).
+    TryEmbed,
+    Fail,
+}
+
+/// `status`: the failed request's HTTP status; `tried_items`: the `/items`
+/// path was already used; `is_liked`: Liked Songs (no public page).
+fn after_spotify_error(status: Option<u16>, tried_items: bool, is_liked: bool) -> SpotifyNext {
+    if status == Some(401) {
+        // signed out: a fallback would only hide it
+        SpotifyNext::Fail
+    } else if !tried_items && status.is_some() {
+        SpotifyNext::TryItems
+    } else if !is_liked {
+        SpotifyNext::TryEmbed
+    } else {
+        SpotifyNext::Fail
+    }
+}
+// --- end Spotify import fixes ---
 
 fn largest_image(sources: &[Value]) -> Option<String> {
     sources.iter().max_by_key(|s| long(s, "width").unwrap_or(0)).and_then(|s| string(s, "url"))
@@ -313,6 +362,27 @@ impl AccountLibrary {
     }
 
     async fn spotify_tracks(&self, p: &RemotePlaylist) -> ImportResult<Vec<ImportedTrack>> {
+        let e = match self.spotify_web_api_tracks(p).await {
+            Ok(t) => return Ok(t),
+            Err(e) => e,
+        };
+        if after_spotify_error(e.status, true, p.is_liked) == SpotifyNext::TryEmbed {
+            // final fallback for public playlists: Spotify's embed page
+            let link = format!("https://open.spotify.com/playlist/{}", p.id);
+            match crate::link::LinkImporter::new().fetch(&link, None).await {
+                Ok(parsed) => {
+                    if let Some((_, tracks)) = parsed.playlists.into_iter().next().filter(|(_, t)| !t.is_empty()) {
+                        tracing::info!(playlist = %p.name, songs = tracks.len(), "Spotify Web API refused, read the embed page instead");
+                        return Ok(tracks);
+                    }
+                }
+                Err(embed) => tracing::debug!(playlist = %p.name, "Spotify embed fallback failed too: {}", embed.0),
+            }
+        }
+        Err(e.err)
+    }
+
+    async fn spotify_web_api_tracks(&self, p: &RemotePlaylist) -> Result<Vec<ImportedTrack>, HttpError> {
         let mut tracks = Vec::new();
         let mut next = Some(if p.is_liked { format!("{SPOTIFY_API}/me/tracks?limit=50") } else { format!("{SPOTIFY_API}/playlists/{}/tracks?limit=100", p.id) });
         let mut tried_items = p.is_liked;
@@ -322,9 +392,13 @@ impl AccountLibrary {
             if pages > MAX_PAGES {
                 break;
             }
-            let page = self.json(&u, !tried_items).await?;
+            let page = match get_json_status(&self.http, &u, &self.headers, self.service.label(), !tried_items).await {
+                Ok(page) => page,
+                Err(e) if after_spotify_error(e.status, tried_items, p.is_liked) == SpotifyNext::TryItems => None,
+                Err(e) => return Err(e),
+            };
             let Some(page) = page else {
-                // newer API versions name the endpoint /items
+                // newer API versions name the endpoint /items (404, or 403 on newer tiers)
                 tried_items = true;
                 next = Some(format!("{SPOTIFY_API}/playlists/{}/items?limit=100", p.id));
                 continue;
@@ -584,7 +658,24 @@ mod tests {
     }
 
     #[test]
+    fn spotify_fallback_order() {
+        // /tracks refused with 403 on newer API tiers: try /items first
+        assert_eq!(after_spotify_error(Some(403), false, false), SpotifyNext::TryItems);
+        assert_eq!(after_spotify_error(Some(404), false, false), SpotifyNext::TryItems);
+        // /items failed too: a public playlist still has its embed page
+        assert_eq!(after_spotify_error(Some(403), true, false), SpotifyNext::TryEmbed);
+        assert_eq!(after_spotify_error(Some(429), true, false), SpotifyNext::TryEmbed);
+        assert_eq!(after_spotify_error(None, false, false), SpotifyNext::TryEmbed, "network: no point in /items");
+        // Liked Songs has no public page
+        assert_eq!(after_spotify_error(Some(403), true, true), SpotifyNext::Fail);
+        // signed out is never hidden by a fallback
+        assert_eq!(after_spotify_error(Some(401), false, false), SpotifyNext::Fail);
+        assert_eq!(after_spotify_error(Some(401), true, false), SpotifyNext::Fail);
+    }
+
+    #[test]
     fn apple_and_tidal_items() {
+
         let a = parse_apple_track(&json!({"attributes":{"name":"Song","artistName":"A","albumName":"LP","durationInMillis":5000,"dateAdded":"2024-06-06T22:39:08Z"}})).unwrap();
         assert_eq!(a.duration_ms, Some(5000));
         assert_eq!(a.album.as_deref(), Some("LP"));

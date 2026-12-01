@@ -10,7 +10,7 @@
 mod importer_ui;
 mod settings_ui;
 
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
@@ -30,7 +30,11 @@ pub use settings_ui::settings_section;
 /// A result from a background sign-in, applied to the settings on the UI thread.
 #[derive(Debug, Clone)]
 enum Patch {
+    /// Last.fm / Libre.fm session (`key` goes to the settings like before).
     SignedIn { site: ScrobbleSite, name: String, key: String },
+    /// ListenBrainz: the token is already stored encrypted; only the name
+    /// goes into the settings.
+    ListenBrainzSignedIn { name: String },
     SignedOut(ScrobbleSite),
 }
 
@@ -52,11 +56,18 @@ struct Shared {
     presence: Mutex<(PresenceConnection, Option<String>)>,
     now_playing: Mutex<Option<NowPlaying>>,
     pending: AtomicUsize,
-    auth: Mutex<[SiteAuth; 2]>,
+    auth: Mutex<[SiteAuth; 3]>,
     /// Username / password typed into the sign-in form (never saved).
     login: Mutex<[(String, String); 2]>,
     patches: Mutex<Vec<Patch>>,
     scrobbler: Scrobbler,
+    // --- ListenBrainz ---
+    /// Decrypted ListenBrainz user token (from `listenbrainz_token.bin`).
+    lb_token: Mutex<Option<String>>,
+    /// Bumped whenever `lb_token` changes, so the scrobbler is reconfigured.
+    lb_token_gen: AtomicU64,
+    /// Token typed into the sign-in field (saved only after it validates).
+    lb_input: Mutex<String>,
 }
 
 static SHARED: OnceLock<Arc<Shared>> = OnceLock::new();
@@ -69,6 +80,7 @@ fn site_index(site: ScrobbleSite) -> usize {
     match site {
         ScrobbleSite::LastFm => 0,
         ScrobbleSite::LibreFm => 1,
+        ScrobbleSite::ListenBrainz => 2,
     }
 }
 
@@ -91,23 +103,53 @@ impl Shared {
         self.repaint();
     }
 
+    fn lb_token(&self) -> Option<String> {
+        self.lb_token.lock().unwrap().clone()
+    }
+
+    /// Keep (Some) or forget (None) the ListenBrainz token, on disk and here.
+    fn set_lb_token(&self, token: Option<String>) -> Result<(), String> {
+        use mochy_core::integrations::ListenBrainzAccount;
+        match &token {
+            Some(t) => mochy_storage::secrets::save_secret(ListenBrainzAccount::TOKEN_SECRET, t)?,
+            None => mochy_storage::secrets::delete_secret(ListenBrainzAccount::TOKEN_SECRET),
+        }
+        *self.lb_token.lock().unwrap() = token;
+        self.lb_token_gen.fetch_add(1, Ordering::Relaxed);
+        self.repaint();
+        Ok(())
+    }
+
     /// Move finished sign-ins into the settings.
     fn apply_patches(&self, s: &mut AppSettings) {
         let patches = std::mem::take(&mut *self.patches.lock().unwrap());
         for p in patches {
             match p {
                 Patch::SignedIn { site, name, key } => {
-                    let acc = account_mut(&mut s.integrations.scrobble, site);
-                    acc.session_key = key;
-                    acc.username = name;
-                    acc.enabled = true;
+                    if let Some(acc) = account_mut(&mut s.integrations.scrobble, site) {
+                        acc.session_key = key;
+                        acc.username = name;
+                        acc.enabled = true;
+                    }
                 }
-                Patch::SignedOut(site) => {
-                    let acc = account_mut(&mut s.integrations.scrobble, site);
-                    acc.session_key.clear();
-                    acc.username.clear();
-                    acc.enabled = false;
+                Patch::ListenBrainzSignedIn { name } => {
+                    let lb = &mut s.integrations.scrobble.listenbrainz;
+                    lb.username = name;
+                    lb.enabled = true;
                 }
+                Patch::SignedOut(site) => match account_mut(&mut s.integrations.scrobble, site) {
+                    Some(acc) => {
+                        acc.session_key.clear();
+                        acc.username.clear();
+                        acc.enabled = false;
+                    }
+                    None => {
+                        let _ = self.set_lb_token(None);
+                        let lb = &mut s.integrations.scrobble.listenbrainz;
+                        lb.username.clear();
+                        lb.enabled = false;
+                    }
+                },
             }
         }
     }
@@ -183,6 +225,8 @@ pub struct Integrations {
     presence: PresenceHandle,
     timer: ScrobbleTimer,
     seen: Option<IntegrationSettings>,
+    /// `lb_token_gen` the scrobbler was last configured with.
+    seen_lb_gen: u64,
     obs: Observed,
     importer: importer_ui::ImporterUi,
 }
@@ -202,10 +246,13 @@ impl Integrations {
             login: Mutex::new(Default::default()),
             patches: Mutex::new(Vec::new()),
             scrobbler,
+            lb_token: Mutex::new(mochy_storage::secrets::load_secret(mochy_core::integrations::ListenBrainzAccount::TOKEN_SECRET)),
+            lb_token_gen: AtomicU64::new(0),
+            lb_input: Mutex::new(String::new()),
         });
         let _ = SHARED.set(shared.clone());
         let importer = importer_ui::ImporterUi::new(svc, data.join("import_matches.json"));
-        Self { shared, presence, timer: ScrobbleTimer::new(ScrobbleRules::default()), seen: None, obs: Observed::default(), importer }
+        Self { shared, presence, timer: ScrobbleTimer::new(ScrobbleRules::default()), seen: None, seen_lb_gen: 0, obs: Observed::default(), importer }
     }
 
     /// Per-frame housekeeping. Returns true when the library changed (an
@@ -247,18 +294,21 @@ impl Integrations {
         self.shared.importer_open.store(open, Ordering::Relaxed);
     }
 
-    /// A like here becomes a love on Last.fm / Libre.fm, when asked for.
+    /// A like here becomes a love on Last.fm / Libre.fm / ListenBrainz, when asked for.
     pub fn on_like(&self, song: &Song, liked: bool) {
         self.shared.scrobbler.love(song.artist_name(), &song.title, liked);
     }
 
     fn sync_settings(&mut self, s: &AppSettings) {
-        if self.seen.as_ref() == Some(&s.integrations) {
+        let lb_gen = self.shared.lb_token_gen.load(Ordering::Relaxed);
+        if self.seen.as_ref() == Some(&s.integrations) && self.seen_lb_gen == lb_gen {
             return;
         }
+        self.seen_lb_gen = lb_gen;
         let i = &s.integrations;
         self.presence.set_settings(&i.discord);
-        self.shared.scrobbler.configure(&i.scrobble);
+        self.shared.scrobbler.configure(&i.scrobble, self.shared.lb_token().as_deref());
+
         self.timer.rules = ScrobbleRules::from_settings(&i.scrobble);
         self.seen = Some(i.clone());
     }

@@ -25,6 +25,10 @@ use serde_json::Value;
 use thiserror::Error;
 
 pub mod yt_session;
+// --- integrations + backups: DPAPI secret store and DB snapshots ---
+pub mod secrets;
+pub mod snapshot;
+// --- end integrations + backups ---
 mod offline;
 pub use offline::{DownloadRow, EditedArtist, KIND_CACHE, KIND_DOWNLOAD, SongEdit};
 mod song_tuning;

@@ -7,8 +7,8 @@ use mochy_core::integrations::{DiscordSettings, PresenceButton, PresenceButtonTa
 use mochy_core::settings::AppSettings;
 use mochy_integrations::discord::activity::{PLACEHOLDERS, PresenceActivity};
 use mochy_integrations::discord::{NowPlaying, PresenceConnection};
-use mochy_integrations::scrobble::scrobbler::{account_mut, api_for, sign_in_error_message};
-use mochy_integrations::scrobble::ScrobbleSite;
+use mochy_integrations::scrobble::scrobbler::{account_mut, api_for, listenbrainz_error_message, sign_in_error_message};
+use mochy_integrations::scrobble::{ListenBrainz, ScrobbleSite};
 use mochy_integrations::unix_millis;
 
 use super::{Patch, SiteAuth, shared, site_index};
@@ -210,9 +210,10 @@ fn preview(ui: &mut Ui, d: &DiscordSettings) {
 
 fn scrobbling(ui: &mut Ui, s: &mut ScrobbleSettings) {
     hint(ui, tr("Send what you listen to to Last.fm and Libre.fm. A song counts once it has played for half its length or four minutes, whichever comes first; plays made offline are kept and sent later."));
-    for site in ScrobbleSite::ALL {
+    for site in ScrobbleSite::AUDIOSCROBBLER {
         site_card(ui, s, site);
     }
+    listenbrainz_card(ui, s);
     ui.checkbox(&mut s.use_now_playing, tr("Show \"Now Playing\" while a song plays"));
     ui.checkbox(&mut s.send_likes, tr("Send likes as loved tracks"));
     let pending = shared().map(|x| x.pending.load(Ordering::Relaxed)).unwrap_or(0);
@@ -259,7 +260,7 @@ fn site_card(ui: &mut Ui, s: &mut ScrobbleSettings, site: ScrobbleSite) {
     egui::Frame::new().fill(widgets::SURFACE_2).corner_radius(10).inner_margin(12).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.label(RichText::new(site.label()).strong().size(15.0));
-        let acc = account_mut(s, site);
+        let Some(acc) = account_mut(s, site) else { return };
         if acc.is_signed_in() {
             ui.label(RichText::new(format!("{} {}", tr("Signed in as"), acc.username)).color(OK));
             ui.horizontal(|ui| {
@@ -287,7 +288,9 @@ fn site_card(ui: &mut Ui, s: &mut ScrobbleSettings, site: ScrobbleSite) {
         ui.horizontal_wrapped(|ui| {
             hint(ui, match site {
                 ScrobbleSite::LastFm => tr("Create your own API account on Last.fm and paste its key and secret. They stay on this computer."),
-                ScrobbleSite::LibreFm => tr("Libre.fm accepts any 32-character key and secret you make up. They stay on this computer."),
+                ScrobbleSite::LibreFm | ScrobbleSite::ListenBrainz => {
+                    tr("Libre.fm accepts any 32-character key and secret you make up. They stay on this computer.")
+                }
             });
             if ui.small_button(tr("Get an API key")).clicked() {
                 ui.ctx().open_url(egui::OpenUrl::new_tab(site.api_account_url()));
@@ -353,7 +356,96 @@ fn site_card(ui: &mut Ui, s: &mut ScrobbleSettings, site: ScrobbleSite) {
     });
 }
 
+// --- ListenBrainz (Android c1f4d258): token sign-in card ---
+
+fn listenbrainz_card(ui: &mut Ui, s: &mut ScrobbleSettings) {
+    let Some(sh) = shared() else { return };
+    let site = ScrobbleSite::ListenBrainz;
+    let idx = site_index(site);
+    egui::Frame::new().fill(widgets::SURFACE_2).corner_radius(10).inner_margin(12).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.label(RichText::new(site.label()).strong().size(15.0));
+        let lb = &mut s.listenbrainz;
+        let has_token = sh.lb_token().is_some();
+        if !lb.username.is_empty() && has_token {
+            ui.label(RichText::new(format!("{} {}", tr("Signed in as"), lb.username)).color(OK));
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut lb.enabled, tr("Scrobble"));
+                if ui.small_button(tr("Open profile")).clicked() {
+                    ui.ctx().open_url(egui::OpenUrl::new_tab(ListenBrainz::profile_url(&lb.username)));
+                }
+                if ui.small_button(tr("Sign out")).clicked() {
+                    let _ = sh.set_lb_token(None);
+                    lb.username.clear();
+                    lb.enabled = false;
+                    sh.set_auth(site, SiteAuth::Idle);
+                }
+            });
+            return;
+        }
+        if !lb.username.is_empty() {
+            // settings restored from another PC: the encrypted token didn't come along
+            hint(ui, tr("The ListenBrainz token isn't on this computer. Paste it again to keep scrobbling."));
+        }
+        hint(ui, tr("Paste the user token from your ListenBrainz settings page. It is checked with ListenBrainz and kept encrypted on this computer."));
+        let auth = sh.auth.lock().unwrap()[idx].clone();
+        if let SiteAuth::Error(e) = &auth {
+            ui.label(RichText::new(e).color(ERROR));
+        }
+        if auth == SiteAuth::Working {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(tr("Signing in…"));
+            });
+        } else {
+            ui.horizontal(|ui| {
+                let mut input = sh.lb_input.lock().unwrap();
+                ui.add_sized([80.0, 18.0], egui::Label::new(tr("User token")));
+                ui.add(egui::TextEdit::singleline(&mut *input).password(true).desired_width(280.0));
+                if ui.button(tr("Sign in")).clicked() && !input.trim().is_empty() {
+                    let token = std::mem::take(&mut *input).trim().to_string();
+                    drop(input);
+                    listenbrainz_sign_in(token);
+                }
+            });
+        }
+        ui.horizontal(|ui| {
+            if ui.small_button(tr("Get your token")).clicked() {
+                ui.ctx().open_url(egui::OpenUrl::new_tab(ListenBrainz::TOKEN_URL));
+            }
+            if ui.small_button(tr("Create an account")).clicked() {
+                ui.ctx().open_url(egui::OpenUrl::new_tab(ListenBrainz::SIGN_UP_URL));
+            }
+        });
+    });
+}
+
+fn listenbrainz_sign_in(token: String) {
+    let Some(sh) = shared() else { return };
+    let site = ScrobbleSite::ListenBrainz;
+    sh.set_auth(site, SiteAuth::Working);
+    let sh2 = sh.clone();
+    sh.svc.rt.spawn(async move {
+        match ListenBrainz::default().validate_token(&token).await {
+            Ok(session) => match sh2.set_lb_token(Some(session.key)) {
+                Ok(()) => {
+                    sh2.push_patch(Patch::ListenBrainzSignedIn { name: session.name });
+                    sh2.set_auth(site, SiteAuth::Idle);
+                }
+                Err(e) => {
+                    tracing::warn!("couldn't store the ListenBrainz token: {e}");
+                    sh2.set_auth(site, SiteAuth::Error(tr("Couldn't save the token on this computer.").to_string()));
+                }
+            },
+            Err(e) => sh2.set_auth(site, SiteAuth::Error(listenbrainz_error_message(&e))),
+        }
+    });
+}
+
+// --- end ListenBrainz ---
+
 fn start_browser_sign_in(acc: &mochy_core::integrations::ScrobbleAccount, site: ScrobbleSite) {
+
     let Some(sh) = shared() else { return };
     let api = api_for(site, acc);
     sh.set_auth(site, SiteAuth::Working);

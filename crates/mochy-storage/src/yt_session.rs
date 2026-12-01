@@ -67,22 +67,24 @@ const ENTROPY: &[u8] = b"mochy-desktop/youtube-session/v1";
 
 #[cfg(windows)]
 pub fn protect(data: &[u8]) -> Result<Vec<u8>, String> {
-    dpapi(data, true)
+    dpapi(data, ENTROPY, true)
 }
 
 #[cfg(windows)]
 pub fn unprotect(data: &[u8]) -> Result<Vec<u8>, String> {
-    dpapi(data, false)
+    dpapi(data, ENTROPY, false)
 }
 
+/// DPAPI for the current user with caller-chosen `entropy` (shared with
+/// [`crate::secrets`], which uses its own entropy per secret).
 #[cfg(windows)]
-fn dpapi(data: &[u8], encrypt: bool) -> Result<Vec<u8>, String> {
+pub(crate) fn dpapi(data: &[u8], entropy: &[u8], encrypt: bool) -> Result<Vec<u8>, String> {
     use windows_sys::Win32::Foundation::LocalFree;
     use windows_sys::Win32::Security::Cryptography::{
         CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
     };
     let input = CRYPT_INTEGER_BLOB { cbData: data.len() as u32, pbData: data.as_ptr() as *mut u8 };
-    let entropy = CRYPT_INTEGER_BLOB { cbData: ENTROPY.len() as u32, pbData: ENTROPY.as_ptr() as *mut u8 };
+    let entropy = CRYPT_INTEGER_BLOB { cbData: entropy.len() as u32, pbData: entropy.as_ptr() as *mut u8 };
     let mut out = CRYPT_INTEGER_BLOB { cbData: 0, pbData: std::ptr::null_mut() };
     // SAFETY: all pointers are valid for the duration of the call; DPAPI
     // allocates `out.pbData` with LocalAlloc, freed below after copying.
@@ -115,13 +117,13 @@ pub fn unprotect(data: &[u8]) -> Result<Vec<u8>, String> {
 }
 
 #[cfg(unix)]
-fn restrict_permissions(path: &std::path::Path) {
+pub(crate) fn restrict_permissions(path: &std::path::Path) {
     use std::os::unix::fs::PermissionsExt;
     let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
 }
 
 #[cfg(not(unix))]
-fn restrict_permissions(_path: &std::path::Path) {}
+pub(crate) fn restrict_permissions(_path: &std::path::Path) {}
 
 #[cfg(test)]
 mod tests {

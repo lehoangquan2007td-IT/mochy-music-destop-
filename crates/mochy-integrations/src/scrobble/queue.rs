@@ -16,15 +16,30 @@ pub enum ScrobbleSite {
     LastFm,
     #[serde(rename = "LIBREFM")]
     LibreFm,
+    /// ListenBrainz (Android c1f4d258): signs in with a user token.
+    #[serde(rename = "LISTENBRAINZ")]
+    ListenBrainz,
 }
 
 impl ScrobbleSite {
-    pub const ALL: [ScrobbleSite; 2] = [ScrobbleSite::LastFm, ScrobbleSite::LibreFm];
+    pub const ALL: [ScrobbleSite; 3] = [ScrobbleSite::LastFm, ScrobbleSite::LibreFm, ScrobbleSite::ListenBrainz];
+    /// The Audioscrobbler-compatible sites (API key + secret + session).
+    pub const AUDIOSCROBBLER: [ScrobbleSite; 2] = [ScrobbleSite::LastFm, ScrobbleSite::LibreFm];
+
+    /// Oldest play the site still takes, in seconds; None = no limit
+    /// (ListenBrainz takes listens of any age).
+    pub fn max_age_seconds(self) -> Option<i64> {
+        match self {
+            ScrobbleSite::LastFm | ScrobbleSite::LibreFm => Some(MAX_AGE_SECONDS),
+            ScrobbleSite::ListenBrainz => None,
+        }
+    }
 
     pub fn label(self) -> &'static str {
         match self {
             ScrobbleSite::LastFm => "Last.fm",
             ScrobbleSite::LibreFm => "Libre.fm",
+            ScrobbleSite::ListenBrainz => "ListenBrainz",
         }
     }
 
@@ -32,6 +47,7 @@ impl ScrobbleSite {
         match self {
             ScrobbleSite::LastFm => format!("https://www.last.fm/user/{username}"),
             ScrobbleSite::LibreFm => format!("https://libre.fm/user/{username}"),
+            ScrobbleSite::ListenBrainz => format!("https://listenbrainz.org/user/{username}"),
         }
     }
 
@@ -39,6 +55,7 @@ impl ScrobbleSite {
         match self {
             ScrobbleSite::LastFm => "https://www.last.fm/join",
             ScrobbleSite::LibreFm => "https://libre.fm/register.php",
+            ScrobbleSite::ListenBrainz => "https://listenbrainz.org/login/",
         }
     }
 
@@ -47,6 +64,7 @@ impl ScrobbleSite {
         match self {
             ScrobbleSite::LastFm => "https://www.last.fm/api/account/create",
             ScrobbleSite::LibreFm => "https://libre.fm/",
+            ScrobbleSite::ListenBrainz => "https://listenbrainz.org/settings/",
         }
     }
 }
@@ -109,14 +127,23 @@ impl ScrobbleQueue {
         self.save();
     }
 
-    /// The oldest plays `site` still needs, up to `max`. Plays too old for
-    /// any service are dropped.
+    /// The oldest plays `site` still needs, up to `max`. Plays past that
+    /// site's age limit stop waiting for it; other sites keep them (as on
+    /// Android since ListenBrainz, which takes listens of any age).
     pub fn next_for(&mut self, site: ScrobbleSite, max: usize, now_secs: i64) -> Vec<PendingScrobble> {
-        let before = self.plays.len();
-        let oldest = now_secs - MAX_AGE_SECONDS;
-        self.plays.retain(|p| p.started_at >= oldest);
-        if self.plays.len() != before {
-            self.save();
+        if let Some(max_age) = site.max_age_seconds() {
+            let oldest = now_secs - max_age;
+            let before = self.plays.len();
+            let mut changed = false;
+            for p in &mut self.plays {
+                if p.started_at < oldest && p.sites.remove(&site) {
+                    changed = true;
+                }
+            }
+            self.plays.retain(|p| !p.sites.is_empty());
+            if changed || self.plays.len() != before {
+                self.save();
+            }
         }
         self.plays.iter().filter(|p| p.sites.contains(&site)).take(max).cloned().collect()
     }
@@ -207,6 +234,23 @@ mod tests {
         assert_eq!(q.len(), MAX_PLAYS);
         assert_eq!(q.next_for(ScrobbleSite::LastFm, 2, 1_000_000_100).len(), 2);
     }
+
+    #[test]
+    fn listenbrainz_keeps_old_plays() {
+        let mut q = ScrobbleQueue::in_memory();
+        let both = [ScrobbleSite::LastFm, ScrobbleSite::ListenBrainz];
+        q.add(play("old", 0, &both));
+        let now = MAX_AGE_SECONDS + 100;
+        // too old for Last.fm: it stops waiting there, but ListenBrainz still gets it
+        assert!(q.next_for(ScrobbleSite::LastFm, 50, now).is_empty());
+        assert_eq!(q.len(), 1);
+        let lb = q.next_for(ScrobbleSite::ListenBrainz, 50, now);
+        assert_eq!(lb.len(), 1);
+        q.mark_sent(ScrobbleSite::ListenBrainz, &lb);
+        assert!(q.is_empty());
+        assert_eq!(serde_json::to_string(&ScrobbleSite::ListenBrainz).unwrap(), "\"LISTENBRAINZ\"");
+    }
+
 
     #[test]
     fn persists_to_file() {

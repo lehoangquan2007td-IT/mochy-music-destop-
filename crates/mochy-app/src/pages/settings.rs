@@ -188,6 +188,9 @@ pub fn show(ui: &mut Ui, s: &mut AppSettings, sc: SettingsCtx) -> Vec<SettingsEv
     crate::downloads::ui::settings_section(ui, s);
     crate::account::settings_section(ui, s);
     crate::integrations::settings_section(ui, s);
+    // --- backups ---
+    crate::backup::settings_section(ui, s);
+    // --- end backups ---
 
     // ---- Storage ---------------------------------------------------------------
     group(ui, tr("Storage"), |ui| {
