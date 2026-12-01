@@ -1358,6 +1358,18 @@ pub fn is_premium_only(player_json: &Value) -> bool {
     status != "OK" && reason.to_lowercase().contains("premium")
 }
 
+/// Statuses meaning "this client may not serve it, another one can"
+/// (Android `YTPlayerUtils.RESTRICTED_STATUSES`).
+pub const RESTRICTED_STATUSES: [&str; 4] =
+    ["AGE_CHECK_REQUIRED", "AGE_VERIFICATION_REQUIRED", "LOGIN_REQUIRED", "CONTENT_CHECK_REQUIRED"];
+
+/// A restricted (age/content-gated) answer that is not a bot check — a bot
+/// check is about the network, not the song.
+pub fn is_restricted(player_json: &Value) -> bool {
+    let (status, _) = playability(player_json);
+    RESTRICTED_STATUSES.contains(&status.as_str()) && !is_bot_check(player_json)
+}
+
 /// `expire=` (unix seconds) of a googlevideo URL.
 pub fn expire_from_url(url: &str) -> Option<u64> {
     query_param(url, "expire")?.parse().ok()
@@ -1407,6 +1419,7 @@ struct RawFormat {
     bitrate: u64,
     codec_rank: u8,
     is_original: bool,
+    cipher: Option<crate::js::SignatureCipher>,
 }
 
 /// Every audio format of a player response that has a **direct** `url`
@@ -1419,6 +1432,26 @@ struct RawFormat {
 /// Unlike Kotlin (opus > mp4a) the codec family is chosen first by `pref`:
 /// `PreferAac` puts every AAC rung before any Opus one.
 pub fn audio_candidates(player_json: &Value, quality: AudioQuality, pref: CodecPreference) -> Vec<StreamCandidate> {
+    audio_candidates_inner(player_json, quality, pref, false).into_iter().map(|p| p.cand).collect()
+}
+
+/// Like [`audio_candidates`], but ciphered formats (`signatureCipher` /
+/// `cipher`) are kept too, with their cipher parsed; their `url` is the
+/// base URL until the signature is solved. Same ordering.
+pub fn audio_candidates_with_ciphers(
+    player_json: &Value,
+    quality: AudioQuality,
+    pref: CodecPreference,
+) -> Vec<crate::js::PendingCandidate> {
+    audio_candidates_inner(player_json, quality, pref, true)
+}
+
+fn audio_candidates_inner(
+    player_json: &Value,
+    quality: AudioQuality,
+    pref: CodecPreference,
+    allow_cipher: bool,
+) -> Vec<crate::js::PendingCandidate> {
     let Some(formats) = player_json["streamingData"]["adaptiveFormats"].as_array() else {
         return Vec::new();
     };
@@ -1429,7 +1462,20 @@ pub fn audio_candidates(player_json: &Value, quality: AudioQuality, pref: CodecP
         if !mime.starts_with("audio/") || bitrate == 0 {
             continue;
         }
-        let Some(url) = fmt["url"].as_str().filter(|u| !u.is_empty()) else { continue };
+        let cipher = if fmt["url"].as_str().is_some_and(|u| !u.is_empty()) {
+            None
+        } else if allow_cipher {
+            match fmt["signatureCipher"].as_str().or_else(|| fmt["cipher"].as_str()).and_then(crate::js::cipher::parse_signature_cipher) {
+                Some(c) => Some(c),
+                None => continue,
+            }
+        } else {
+            continue;
+        };
+        let url = match &cipher {
+            Some(c) => c.url.as_str(),
+            None => fmt["url"].as_str().unwrap_or_default(),
+        };
         let is_original = fmt["audioTrack"]["isAutoDubbed"].is_null();
         let format = audio_format_of(mime);
         let avg = fmt["averageBitrate"].as_u64().unwrap_or(bitrate);
@@ -1466,6 +1512,7 @@ pub fn audio_candidates(player_json: &Value, quality: AudioQuality, pref: CodecP
             bitrate,
             codec_rank,
             is_original,
+            cipher,
         });
     }
     if raw.iter().any(|r| r.is_original) {
@@ -1491,17 +1538,18 @@ pub fn audio_candidates(player_json: &Value, quality: AudioQuality, pref: CodecP
             .then(b.codec_rank.cmp(&a.codec_rank))
             .then(b.cand.sample_rate_hz.cmp(&a.cand.sample_rate_hz))
     };
-    let order = |mut group: Vec<RawFormat>| -> Vec<StreamCandidate> {
+    let pending = |r: RawFormat| crate::js::PendingCandidate { cand: r.cand, cipher: r.cipher };
+    let order = |mut group: Vec<RawFormat>| -> Vec<crate::js::PendingCandidate> {
         match target {
             None => {
                 group.sort_by(higher);
-                group.into_iter().map(|r| r.cand).collect()
+                group.into_iter().map(pending).collect()
             }
             Some(t) => {
                 let (mut below, mut above): (Vec<_>, Vec<_>) = group.into_iter().partition(|r| r.bitrate <= t);
                 below.sort_by(higher);
                 above.sort_by(lower_above);
-                below.into_iter().chain(above).map(|r| r.cand).collect()
+                below.into_iter().chain(above).map(pending).collect()
             }
         }
     };
@@ -1522,7 +1570,7 @@ pub fn audio_candidates(player_json: &Value, quality: AudioQuality, pref: CodecP
         out.extend(order(group));
     }
     if pref == CodecPreference::AacOnly {
-        out.retain(|c| c.format == AudioFormat::AacM4a);
+        out.retain(|c| c.cand.format == AudioFormat::AacM4a);
     }
     out
 }
