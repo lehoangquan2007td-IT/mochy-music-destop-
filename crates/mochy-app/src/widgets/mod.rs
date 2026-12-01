@@ -390,6 +390,8 @@ pub struct RowOpts<'a> {
     /// Play the song with its radio instead of the surrounding list (search
     /// results: the list is mostly other uploads of the same song).
     pub radio: bool,
+    /// Offer "Move up / down" in `playlist_ctx`'s custom order.
+    pub reorder: bool,
 }
 
 pub const ROW_H: f32 = 56.0;
@@ -493,10 +495,12 @@ pub fn song_row(ui: &mut Ui, cx: &mut Ctx, list: &Arc<Vec<Song>>, idx: usize, op
     egui::Popup::menu(&more_resp).show(|ui| {
         song_menu(ui, cx, song, opts.playlist_ctx);
         menus::song_menu_extra(ui, cx, song, &opts);
+        menus::reorder_items(ui, cx, &opts, idx, list.len());
     });
     resp.context_menu(|ui| {
         song_menu(ui, cx, song, opts.playlist_ctx);
         menus::song_menu_extra(ui, cx, song, &opts);
+        menus::reorder_items(ui, cx, &opts, idx, list.len());
     });
 
     if resp.double_clicked() || lead_resp.clicked() {

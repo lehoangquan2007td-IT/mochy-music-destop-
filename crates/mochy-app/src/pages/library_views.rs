@@ -400,7 +400,24 @@ pub fn playlists(ui: &mut Ui, cx: &mut Ctx, data: &Data, st: &mut BrowseState) {
 // Recently added
 // ---------------------------------------------------------------------------
 
-pub fn recently_added(ui: &mut Ui, cx: &mut Ctx, st: &mut BrowseState) {
+/// A playlist entry with the cover the playlist has *now* (Android
+/// 2c85d9c1 "pinned covers"): the "Recently added" snapshot can hold a picked
+/// cover file that was since replaced (and deleted), which drew blank. Falls
+/// back to the first song's artwork like the Playlists tab.
+pub fn fresh_playlist_item(item: &ShelfItem, playlists: &[Playlist], songs: &std::collections::HashMap<String, Arc<Vec<Song>>>) -> ShelfItem {
+    let ShelfItem::Playlist(p) = item else { return item.clone() };
+    let mut p = p.clone();
+    if let Some(cur) = playlists.iter().find(|x| x.id == p.id) {
+        p.thumbnail_url = cur.thumbnail_url.clone();
+        p.name = cur.name.clone();
+    }
+    if p.thumbnail_url.as_deref().is_none_or(str::is_empty) {
+        p.thumbnail_url = songs.get(&p.id).and_then(|s| s.iter().find_map(|x| x.thumbnail_url.clone()));
+    }
+    ShelfItem::Playlist(p)
+}
+
+pub fn recently_added(ui: &mut Ui, cx: &mut Ctx, data: &Data, st: &mut BrowseState) {
     let recent = st.lib.recent_added.clone();
     if recent.is_empty() {
         ui.label(RichText::new(tr("Nothing added yet.")).color(TEXT_DIM));
@@ -419,12 +436,13 @@ pub fn recently_added(ui: &mut Ui, cx: &mut Ctx, st: &mut BrowseState) {
             ShelfItem::Artist(_) => tr("Artist").to_string(),
             ShelfItem::Playlist(_) => tr("Playlist").to_string(),
         };
+        let item = fresh_playlist_item(&r.item, &data.playlists, &data.playlist_songs);
         match groups.last_mut() {
             Some((l, items, subs)) if *l == label => {
-                items.push(r.item.clone());
+                items.push(item);
                 subs.push(sub);
             }
-            _ => groups.push((label, vec![r.item.clone()], vec![sub])),
+            _ => groups.push((label, vec![item], vec![sub])),
         }
     }
     for (label, items, subs) in groups {
@@ -636,6 +654,25 @@ pub fn local_album(ui: &mut Ui, cx: &mut Ctx, st: &BrowseState, id: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recently_added_playlists_show_their_current_cover() {
+        let old = Playlist { id: "LPa".into(), name: "Old".into(), thumbnail_url: Some("file:///covers/playlist-LPa-1.jpg".into()), ..Default::default() };
+        let now = Playlist { thumbnail_url: Some("file:///covers/playlist-LPa-2.jpg".into()), name: "New".into(), ..old.clone() };
+        let mut songs = std::collections::HashMap::new();
+        let item = fresh_playlist_item(&ShelfItem::Playlist(old.clone()), std::slice::from_ref(&now), &songs);
+        let ShelfItem::Playlist(p) = item else { panic!() };
+        assert_eq!(p.thumbnail_url, now.thumbnail_url, "a redrawn cover replaces the deleted file");
+        assert_eq!(p.name, "New");
+        // Custom cover removed: the first song's artwork, like the Playlists tab.
+        let bare = Playlist { thumbnail_url: None, ..now.clone() };
+        songs.insert("LPa".to_string(), Arc::new(vec![Song { thumbnail_url: Some("https://img/s".into()), ..Song::remote("s", "S") }]));
+        let ShelfItem::Playlist(p) = fresh_playlist_item(&ShelfItem::Playlist(old), &[bare], &songs) else { panic!() };
+        assert_eq!(p.thumbnail_url.as_deref(), Some("https://img/s"));
+        // Other items pass through.
+        let song = ShelfItem::Song(Song::remote("x", "X"));
+        assert!(matches!(fresh_playlist_item(&song, &[], &songs), ShelfItem::Song(_)));
+    }
 
     #[test]
     fn civil_dates_and_day_groups() {

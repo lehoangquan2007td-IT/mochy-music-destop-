@@ -660,25 +660,11 @@ impl Db {
 
     // -- play events / stats ----------------------------------------------
 
-    /// Record a play: `event` row + `playCount` bump (UTC year/month) +
-    /// `totalPlayTime` add. The song must have been upserted first.
+    /// Record a play: `event` row + `totalPlayTime` add, and a `playCount`
+    /// bump (UTC year/month) when enough was heard to count as a play (see
+    /// [`Db::record_play_at`]). The song must have been upserted first.
     pub fn record_play(&self, song_id: &str, played_secs: f64) -> StorageResult<()> {
-        let now = epoch_millis();
-        let ms = (played_secs.max(0.0) * 1000.0).round() as i64;
-        let (year, month) = year_month_utc(now);
-        self.tx(|c| {
-            if !song_exists(c, song_id)? {
-                return Err(StorageError::Other(format!("record_play: unknown song {song_id}")));
-            }
-            c.execute("INSERT INTO event (songId, timestamp, playTime) VALUES (?1, ?2, ?3)", params![song_id, now, ms])?;
-            c.execute("UPDATE song SET totalPlayTime = totalPlayTime + ?1 WHERE id = ?2", params![ms, song_id])?;
-            c.execute(
-                "INSERT INTO playCount (song, year, month, count) VALUES (?1, ?2, ?3, 1)
-                 ON CONFLICT(song, year, month) DO UPDATE SET count = count + 1",
-                params![song_id, year, month],
-            )?;
-            Ok(())
-        })
+        self.record_play_at(song_id, played_secs, epoch_millis())
     }
 
     /// Recently played (distinct songs, latest `event` first).

@@ -269,6 +269,30 @@ pub fn song_menu_extra(ui: &mut Ui, cx: &mut Ctx, song: &Song, opts: &RowOpts) {
     }
 }
 
+/// "Move up / down / to top / to bottom" for a song of a playlist's custom
+/// order (row `idx` of `len`).
+pub fn reorder_items(ui: &mut Ui, cx: &mut Ctx, opts: &RowOpts, idx: usize, len: usize) {
+    let Some(pl) = opts.playlist_ctx.filter(|_| opts.reorder && len > 1) else { return };
+    ui.separator();
+    let mut mv = |ui: &mut Ui, label: &str, to: usize| {
+        if button(ui, label) {
+            browse(cx, BrowseAction::MovePlaylistSong { playlist_id: pl.to_string(), from: idx, to });
+        }
+    };
+    if idx > 0 {
+        mv(ui, tr("Move up"), idx - 1);
+        if idx > 1 {
+            mv(ui, tr("Move to top"), 0);
+        }
+    }
+    if idx + 1 < len {
+        mv(ui, tr("Move down"), idx + 1);
+        if idx + 2 < len {
+            mv(ui, tr("Move to bottom"), len - 1);
+        }
+    }
+}
+
 /// What a detail page's save button toggles.
 pub enum SaveTarget<'a> {
     Album(&'a Album, &'a [ArtistRef]),

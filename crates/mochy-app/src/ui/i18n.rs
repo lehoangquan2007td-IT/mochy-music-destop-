@@ -1102,6 +1102,14 @@ static VI: LazyLock<HashMap<&'static str, &'static str>> = LazyLock::new(|| {
         ("skipped {n} times", "bỏ qua {n} lần"),
         ("often skipped", "hay bị bỏ qua"),
         ("Your taste is worked out on this computer from what you play in Mochy and never leaves it.", "Gu của bạn được tính ngay trên máy này từ những gì bạn nghe trong Mochy và không bao giờ rời khỏi máy."),
+        // ---- library / queue rules / offline search (8.5.2 sync) ----
+        ("Custom order", "Thứ tự tùy chỉnh"),
+        ("Move to top", "Chuyển lên đầu"),
+        ("Move to bottom", "Chuyển xuống cuối"),
+        ("Autoplay similar songs when a playlist or album ends", "Tự phát bài tương tự khi hết playlist hoặc album"),
+        ("A song's radio (playing a single song, Start radio) keeps going either way.", "Radio của một bài (phát một bài lẻ, Bắt đầu radio) vẫn luôn phát tiếp."),
+        ("From your library", "Từ thư viện của bạn"),
+        ("Downloaded songs and local files play from this computer.", "Bài đã tải và tệp trên máy được phát ngay từ máy tính này."),
     ])
 });
 

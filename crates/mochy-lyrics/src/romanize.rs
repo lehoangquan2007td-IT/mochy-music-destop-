@@ -219,9 +219,50 @@ pub fn romanize_line(text: &str, lang: RomanizeLang) -> Option<String> {
 // Japanese
 // ---------------------------------------------------------------------------
 
+// ---- kanji the dictionary doesn't know (Android 6a82dbd9) ----
+// kakasi already reads a word it lacks kanji by kanji, but old / variant
+// forms (itaiji: 髙, 﨑, 濵, 淚…) aren't in its dictionary at all and stayed
+// as kanji in the romaji ("髙 hashi"). They are swapped for the everyday form
+// first, so "髙橋" reads as "takahashi".
+#[rustfmt::skip]
+static KANJI_VARIANTS: &[(char, char)] = &[
+    // Only forms kakasi has no entry for: the ones it knows (櫻, 龍, 眞…) keep
+    // their own readings, which can differ in names.
+    ('髙', '高'), ('﨑', '崎'), ('濵', '浜'), ('𠮟', '叱'), ('德', '徳'), ('𠮷', '吉'), ('槗', '橋'), ('淸', '清'),
+    ('曻', '昇'), ('瀨', '瀬'), ('搔', '掻'), ('剝', '剥'), ('頰', '頬'), ('繫', '繋'), ('栁', '柳'), ('黑', '黒'),
+    ('黃', '黄'), ('靑', '青'), ('淚', '涙'), ('戾', '戻'), ('姬', '姫'), ('卽', '即'), ('旣', '既'), ('步', '歩'),
+    ('每', '毎'), ('增', '増'), ('瘦', '痩'), ('吞', '呑'), ('敎', '教'), ('硏', '研'), ('稻', '稲'), ('醬', '醤'),
+    ('蟬', '蝉'), ('飮', '飲'), ('莊', '荘'), ('舍', '舎'), ('巢', '巣'), ('緖', '緒'), ('渴', '渇'), ('揭', '掲'),
+    ('祕', '秘'), ('虛', '虚'),
+];
+
+/// `text` with variant kanji in their everyday form, and CJK compatibility
+/// ideographs (U+F900…) in their unified form.
+fn plain_kanji(text: &str) -> std::borrow::Cow<'_, str> {
+    use unicode_normalization::UnicodeNormalization;
+    let is_compat = |c: char| ('\u{F900}'..='\u{FAFF}').contains(&c) || ('\u{2F800}'..='\u{2FA1F}').contains(&c);
+    let variant = |c: char| KANJI_VARIANTS.iter().find(|(v, _)| *v == c).map(|(_, p)| *p);
+    if !text.chars().any(|c| is_compat(c) || variant(c).is_some()) {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if let Some(p) = variant(c) {
+            out.push(p);
+        } else if is_compat(c) {
+            out.extend(c.to_string().nfc());
+        } else {
+            out.push(c);
+        }
+    }
+    std::borrow::Cow::Owned(out)
+}
+// ---- end unknown kanji ----
+
 /// Japanese → Hepburn romaji, words separated by spaces, lowercase.
 pub fn romanize_japanese(text: &str) -> String {
-    let res = kakasi::convert(text);
+    let text = plain_kanji(text);
+    let res = kakasi::convert(&text);
     let out = fix_sokuon(&res.hiragana, &res.romaji.to_lowercase());
     WS_RE.replace_all(out.trim(), " ").into_owned()
 }
@@ -822,6 +863,24 @@ mod tests {
         assert_eq!(romanize_japanese("ちょっと待って"), "chotto matte");
         // a real つ is left alone
         assert_eq!(romanize_japanese("夏が来た"), "natsu ga kita");
+    }
+
+    #[test]
+    fn variant_kanji_get_a_reading() {
+        // Old / variant forms kakasi has no entry for used to stay as kanji.
+        for (variant, plain) in [("髙橋", "高橋"), ("山﨑", "山崎"), ("濵田", "浜田"), ("淚が", "涙が"), ("姬の歌", "姫の歌"), ("靑い空", "青い空"), ("每日", "毎日")] {
+            let r = romanize_japanese(variant);
+            assert_eq!(r, romanize_japanese(plain), "{variant}");
+            assert!(r.chars().all(|c| !('\u{4E00}'..='\u{9FFF}').contains(&c) && !('\u{F900}'..='\u{FAFF}').contains(&c)), "{variant} -> {r}");
+        }
+        assert_eq!(romanize_japanese("髙橋"), "takahashi");
+        // Every swap lands on a kanji the dictionary reads.
+        for (_, plain) in KANJI_VARIANTS {
+            let r = romanize_japanese(&plain.to_string());
+            assert!(!r.contains(*plain), "{plain} -> {r}");
+        }
+        // Text without variants is left alone (borrowed).
+        assert!(matches!(plain_kanji("夜に走る"), std::borrow::Cow::Borrowed(_)));
     }
 
     #[test]

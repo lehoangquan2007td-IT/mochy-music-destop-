@@ -97,6 +97,10 @@ pub struct Playback {
     pub data_saver: bool,
     /// Output device name (`None` = system default).
     pub output_device: Option<String>,
+    // ---- autoplay (Android `InfiniteQueueKey`, cc63155d) ----
+    /// Keep playing similar songs (radio) after a playlist / album / list
+    /// ends. A song's own radio always carries on, whatever this says.
+    pub autoplay: bool,
 }
 
 impl Default for Playback {
@@ -114,6 +118,7 @@ impl Default for Playback {
             crossfade_duration_secs: 5.0,
             data_saver: false,
             output_device: None,
+            autoplay: true,
         }
     }
 }
@@ -580,5 +585,13 @@ mod tests {
         let s: AppSettings = serde_json::from_str(r#"{"taste": {"excluded_playlists": ["LPabcdefgh"]}}"#).unwrap();
         assert!(s.taste.rerank_radio);
         assert_eq!(s.taste.excluded_playlists, ["LPabcdefgh"]);
+    }
+
+    #[test]
+    fn autoplay_defaults_on_for_old_files() {
+        let s: AppSettings = serde_json::from_str(r#"{"playback": {"audio_quality": "High"}}"#).unwrap();
+        assert!(s.playback.autoplay);
+        let s: AppSettings = serde_json::from_str(r#"{"playback": {"autoplay": false}}"#).unwrap();
+        assert!(!s.playback.autoplay);
     }
 }

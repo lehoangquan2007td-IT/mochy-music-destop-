@@ -55,6 +55,9 @@ pub struct SearchState {
     /// *release* — deriving visibility from focus made the list vanish in
     /// between, so clicks on suggestions were lost.
     pub suggest_open: bool,
+    /// Library matches of the submitted query (offline search), cached by
+    /// a key of the query and the library lists.
+    pub offline: Option<(u64, Arc<Vec<Song>>)>,
 }
 
 impl Default for SearchState {
@@ -71,6 +74,7 @@ impl Default for SearchState {
             filter: Filter::All,
             focus_request: false,
             suggest_open: false,
+            offline: None,
         }
     }
 }
@@ -108,7 +112,90 @@ pub enum SearchEvent {
     ClearSuggestions,
 }
 
-pub fn show(ui: &mut Ui, cx: &mut Ctx, st: &mut SearchState, history: &[String]) -> Option<SearchEvent> {
+// ---- offline search (Android 4c69a6dc "offline search plays from the phone") ----
+
+/// Songs of the library (`sources`: library songs, liked, local files,
+/// downloads…) matching every word of `query` in the title, artists or
+/// album. Deduplicated; songs that play from this computer (local files,
+/// `offline(song)`: downloaded) come first, then title matches.
+pub fn library_matches(query: &str, sources: &[&[Song]], offline: impl Fn(&Song) -> bool) -> Vec<Song> {
+    let words: Vec<String> = query.split_whitespace().map(|w| w.to_lowercase()).collect();
+    if words.is_empty() {
+        return Vec::new();
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut out: Vec<(u8, usize, Song)> = Vec::new();
+    for s in sources.iter().flat_map(|l| l.iter()) {
+        if !seen.insert(s.id.as_str()) {
+            continue;
+        }
+        let title = s.title.to_lowercase();
+        let rest = format!(
+            "{} {}",
+            s.artists.iter().map(|a| a.name.to_lowercase()).collect::<Vec<_>>().join(" "),
+            s.album_name.as_deref().unwrap_or("").to_lowercase()
+        );
+        if !words.iter().all(|w| title.contains(w.as_str()) || rest.contains(w.as_str())) {
+            continue;
+        }
+        let local = !(s.is_local() || offline(s)) as u8;
+        let in_title = !words.iter().all(|w| title.contains(w.as_str())) as usize;
+        out.push((local, in_title, s.clone()));
+    }
+    // Stable: keeps the library order inside each group.
+    out.sort_by_key(|(l, t, _)| (*l, *t));
+    out.into_iter().map(|(_, _, s)| s).collect()
+}
+
+/// Is a finished download of `song` played instead of streaming it?
+fn downloaded(song: &Song) -> bool {
+    !song.is_local() && crate::downloads::offline_file(song).is_some()
+}
+
+/// The library matches of the submitted query, cached in `st`.
+fn offline_matches(st: &mut SearchState, library: &[&Arc<Vec<Song>>]) -> Arc<Vec<Song>> {
+    use std::hash::{Hash, Hasher};
+    let q = st.submitted.clone().unwrap_or_default();
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    q.hash(&mut h);
+    for l in library {
+        (Arc::as_ptr(l) as usize, l.len()).hash(&mut h);
+    }
+    let key = h.finish();
+    if let Some((k, v)) = &st.offline
+        && *k == key
+    {
+        return v.clone();
+    }
+    // Finished downloads are searched too (they may not be library songs).
+    let done: Vec<Song> = crate::downloads::snapshot()
+        .1
+        .into_iter()
+        .filter(|i| i.status == crate::downloads::Status::Done)
+        .map(|i| i.song)
+        .collect();
+    let mut sources: Vec<&[Song]> = library.iter().map(|l| l.as_slice()).collect();
+    sources.push(&done);
+    let v = Arc::new(library_matches(&q, &sources, downloaded));
+    st.offline = Some((key, v.clone()));
+    v
+}
+
+/// Library matches shown when the online search can't be reached: they
+/// play as a list (no radio), from disk when they're local or downloaded.
+fn offline_section(ui: &mut Ui, cx: &mut Ctx, list: &Arc<Vec<Song>>) {
+    if list.is_empty() {
+        return;
+    }
+    widgets::section_title(ui, tr("From your library"));
+    ui.label(RichText::new(tr("Downloaded songs and local files play from this computer.")).color(TEXT_DIM));
+    ui.add_space(6.0);
+    widgets::song_list(ui, cx, list, RowOpts { show_album: true, ..Default::default() });
+    ui.add_space(12.0);
+}
+// ---- end offline search ----
+
+pub fn show(ui: &mut Ui, cx: &mut Ctx, st: &mut SearchState, history: &[String], library: &[&Arc<Vec<Song>>]) -> Option<SearchEvent> {
     let (mut ev, show_results) = search_header(ui, cx.accent, st, history);
     if !show_results {
         return ev;
@@ -126,7 +213,11 @@ pub fn show(ui: &mut Ui, cx: &mut Ctx, st: &mut SearchState, history: &[String])
     match &st.results {
         None | Some(LoadState::Loading) => widgets::loading(ui, tr("Searching…")),
         Some(LoadState::Failed(e)) => {
-            if widgets::error_box(ui, e)
+            // Offline (or YouTube unreachable): what the library has.
+            let e = e.clone();
+            let offline = offline_matches(st, library);
+            offline_section(ui, cx, &offline);
+            if widgets::error_box(ui, &e)
                 && let Some(q) = st.submitted.clone()
             {
                 ev = Some(SearchEvent::Submit(q));
@@ -399,6 +490,24 @@ mod tests {
         h.click_at(egui::pos2(200.0, row_y(&h, 0)));
         assert_eq!(h.submitted(), vec!["lạc trôi".to_string()]);
         assert!(!h.st.suggest_open, "list closes after picking");
+    }
+
+    #[test]
+    fn offline_search_finds_library_songs_local_first() {
+        use mochy_core::models::ArtistRef;
+        let song = |id: &str, title: &str, artist: &str| Song { artists: vec![ArtistRef::new(artist)], ..Song::remote(id, title) };
+        let local = Song { local_path: Some("C:/m/lac troi.mp3".into()), video_id: None, ..song("f1", "Lạc Trôi (Live)", "Sơn Tùng") };
+        let library = vec![song("v1", "Lạc Trôi", "Sơn Tùng M-TP"), song("v2", "Nơi Này Có Anh", "Sơn Tùng M-TP"), song("v3", "Other", "Lạc Trôi Band")];
+        let liked = vec![song("v1", "Lạc Trôi", "Sơn Tùng M-TP"), song("v4", "Downloaded lạc trôi", "X")];
+        let downloaded = |s: &Song| s.id == "v4";
+        let ids = |v: Vec<Song>| v.into_iter().map(|s| s.id).collect::<Vec<_>>();
+        let found = library_matches("lạc trôi", &[&library, &liked, std::slice::from_ref(&local)], downloaded);
+        // Plays-from-disk first (download, local file), then title matches, then artist matches; no duplicates.
+        assert_eq!(ids(found), ["v4", "f1", "v1", "v3"]);
+        // Every word must match somewhere (title / artist / album).
+        assert_eq!(ids(library_matches("sơn anh", &[&library], |_| false)), ["v2"]);
+        assert!(library_matches("   ", &[&library], |_| false).is_empty());
+        assert!(library_matches("nothing like this", &[&library], |_| false).is_empty());
     }
 
     #[test]

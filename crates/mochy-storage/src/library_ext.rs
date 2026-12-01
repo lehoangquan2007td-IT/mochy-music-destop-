@@ -134,6 +134,29 @@ const MAX_TOTAL_MS: i64 = 100_000_000_000;
 /// other builds (Room declares them NOT NULL).
 const ALBUM_COLS: &str = "a.id, a.playlistId, a.title, a.year, a.thumbnailUrl, COALESCE(a.songCount, 0) AS songCount,      COALESCE(a.duration, 0) AS duration, a.description, a.bookmarkedAt";
 
+// ---- what counts as a play (Android a4073556 "stats only count what was heard") ----
+/// A recorded listen counts as a *play* (play counts, Most played, Stats
+/// plays and top lists) once this much was heard, or half of a shorter
+/// song. Shorter listens stay in the history and their time still adds to
+/// the listening time, but they no longer count as plays. Applied when
+/// reading, so the user's existing `event` rows are kept as they are.
+pub const COUNTED_PLAY_MS: i64 = 30_000;
+
+/// Is `heard_ms` of a song lasting `duration_secs` (≤ 0 = unknown) a play?
+pub fn is_counted_play(heard_ms: i64, duration_secs: i64) -> bool {
+    let need = if duration_secs > 0 { COUNTED_PLAY_MS.min(duration_secs * 500) } else { COUNTED_PLAY_MS };
+    (0..=MAX_PLAY_MS).contains(&heard_ms) && heard_ms >= need
+}
+
+/// SQL condition, same rule as [`is_counted_play`], for an `event` row
+/// aliased `e`.
+fn counted(e: &str) -> String {
+    format!(
+        "({e}.playTime BETWEEN 0 AND {MAX_PLAY_MS} AND {e}.playTime >= COALESCE((SELECT CASE WHEN cs.duration > 0 THEN MIN({COUNTED_PLAY_MS}, cs.duration * 500) END FROM song cs WHERE cs.id = {e}.songId), {COUNTED_PLAY_MS}))"
+    )
+}
+// ---- end counted plays ----
+
 /// SQL expression: an epoch-ms column as SQLite local time.
 fn local(col: &str) -> String {
     format!("{col} / 1000, 'unixepoch', 'localtime'")
@@ -142,8 +165,9 @@ fn local(col: &str) -> String {
 impl Db {
     // -- history ------------------------------------------------------------
 
-    /// Record a play at a given time (imports, tests). Same bookkeeping as
-    /// [`Db::record_play`].
+    /// Record a listen at a given time: an `event` row and the song's
+    /// `totalPlayTime`, plus a `playCount` bump when it [counts as a
+    /// play](is_counted_play).
     pub fn record_play_at(&self, song_id: &str, played_secs: f64, timestamp_ms: i64) -> StorageResult<()> {
         let ms = (played_secs.max(0.0) * 1000.0).round() as i64;
         let (year, month) = year_month_utc(timestamp_ms);
@@ -153,11 +177,15 @@ impl Db {
             }
             c.execute("INSERT INTO event (songId, timestamp, playTime) VALUES (?1, ?2, ?3)", params![song_id, timestamp_ms, ms])?;
             c.execute("UPDATE song SET totalPlayTime = totalPlayTime + ?1 WHERE id = ?2", params![ms, song_id])?;
-            c.execute(
-                "INSERT INTO playCount (song, year, month, count) VALUES (?1, ?2, ?3, 1)
-                 ON CONFLICT(song, year, month) DO UPDATE SET count = count + 1",
-                params![song_id, year, month],
-            )?;
+            // Only a listen long enough to count bumps the play count.
+            let duration: i64 = c.query_row("SELECT COALESCE(duration, 0) FROM song WHERE id = ?1", params![song_id], |r| r.get(0))?;
+            if is_counted_play(ms, duration) {
+                c.execute(
+                    "INSERT INTO playCount (song, year, month, count) VALUES (?1, ?2, ?3, 1)
+                     ON CONFLICT(song, year, month) DO UPDATE SET count = count + 1",
+                    params![song_id, year, month],
+                )?;
+            }
             Ok(())
         })
     }
@@ -207,6 +235,18 @@ impl Db {
         self.conn().execute("DELETE FROM event", [])?;
         // Skips are history too (taste profile).
         self.clear_skips()
+    }
+
+    // -- playlist "date added" order -------------------------------------------
+
+    /// Song ids of a playlist in the order they were added (entry row id,
+    /// which never changes when the playlist is reordered), oldest first.
+    /// A song added twice appears twice.
+    pub fn playlist_added_order(&self, playlist_id: &str) -> StorageResult<Vec<String>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare("SELECT songId FROM playlist_song_map WHERE playlistId = ?1 ORDER BY id")?;
+        let v = stmt.query_map(params![playlist_id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        Ok(v)
     }
 
     // -- saved albums / artists / playlists ----------------------------------
@@ -435,23 +475,25 @@ impl Db {
         Ok(self.conn().query_row(&sql, params![now_ms], |r| Ok((r.get(0)?, r.get(1)?)))?)
     }
 
-    /// Totals of `[from, to)`.
+    /// Totals of `[from, to)`: all the time heard; plays, songs, artists and
+    /// albums only from listens that [count as plays](is_counted_play).
     pub fn stats_summary(&self, from: i64, to: i64) -> StorageResult<StatsSummary> {
         let conn = self.conn();
+        let ok = counted("e");
         let (total_ms, plays, songs): (i64, i64, i64) = conn.query_row(
-            &format!("SELECT CAST(COALESCE(TOTAL(CASE WHEN playTime BETWEEN 0 AND {MAX_PLAY_MS} THEN playTime ELSE 0 END), 0) AS INTEGER), COUNT(*), COUNT(DISTINCT songId) FROM event WHERE timestamp >= ?1 AND timestamp < ?2"),
+            &format!("SELECT CAST(COALESCE(TOTAL(CASE WHEN e.playTime BETWEEN 0 AND {MAX_PLAY_MS} THEN e.playTime ELSE 0 END), 0) AS INTEGER), COALESCE(SUM(CASE WHEN {ok} THEN 1 ELSE 0 END), 0), COUNT(DISTINCT CASE WHEN {ok} THEN e.songId END) FROM event e WHERE e.timestamp >= ?1 AND e.timestamp < ?2"),
             params![from, to],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )?;
         let artists: i64 = conn.query_row(
-            "SELECT COUNT(DISTINCT lower(trim(a.name))) FROM event e JOIN song_artist_map m ON m.songId = e.songId
-             JOIN artist a ON a.id = m.artistId WHERE e.timestamp >= ?1 AND e.timestamp < ?2 AND trim(a.name) != ''",
+            &format!("SELECT COUNT(DISTINCT lower(trim(a.name))) FROM event e JOIN song_artist_map m ON m.songId = e.songId
+             JOIN artist a ON a.id = m.artistId WHERE e.timestamp >= ?1 AND e.timestamp < ?2 AND trim(a.name) != '' AND {ok}"),
             params![from, to],
             |r| r.get(0),
         )?;
         let albums: i64 = conn.query_row(
-            "SELECT COUNT(DISTINCT s.albumId) FROM event e JOIN song s ON s.id = e.songId
-             WHERE e.timestamp >= ?1 AND e.timestamp < ?2 AND s.albumId IS NOT NULL AND s.albumId != ''",
+            &format!("SELECT COUNT(DISTINCT s.albumId) FROM event e JOIN song s ON s.id = e.songId
+             WHERE e.timestamp >= ?1 AND e.timestamp < ?2 AND s.albumId IS NOT NULL AND s.albumId != '' AND {ok}"),
             params![from, to],
             |r| r.get(0),
         )?;
@@ -462,9 +504,10 @@ impl Db {
     /// (Android `RecapRepository` order).
     pub fn top_songs_between(&self, from: i64, to: i64, limit: usize) -> StorageResult<Vec<StatSong>> {
         let conn = self.conn();
+        let ok = counted("e");
         let mut stmt = conn.prepare(&format!(
-            "SELECT songId, COUNT(*) AS plays, CAST(COALESCE(TOTAL(CASE WHEN playTime BETWEEN 0 AND {MAX_PLAY_MS} THEN playTime ELSE 0 END), 0) AS INTEGER) AS ms FROM event
-             WHERE timestamp >= ?1 AND timestamp < ?2 GROUP BY songId ORDER BY plays DESC, ms DESC LIMIT ?3"
+            "SELECT e.songId, COALESCE(SUM(CASE WHEN {ok} THEN 1 ELSE 0 END), 0) AS plays, CAST(COALESCE(TOTAL(CASE WHEN e.playTime BETWEEN 0 AND {MAX_PLAY_MS} THEN e.playTime ELSE 0 END), 0) AS INTEGER) AS ms FROM event e
+             WHERE e.timestamp >= ?1 AND e.timestamp < ?2 GROUP BY e.songId HAVING plays > 0 ORDER BY plays DESC, ms DESC LIMIT ?3"
         )        )?;
         let rows: Vec<(String, i64, i64)> =
             stmt.query_map(params![from, to, limit as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<_>>()?;
@@ -483,14 +526,15 @@ impl Db {
     /// name like Android does.
     pub fn top_artists_between(&self, from: i64, to: i64, limit: usize) -> StorageResult<Vec<StatArtist>> {
         let conn = self.conn();
+        let ok = counted("e");
         let mut stmt = conn.prepare(&format!(
-            "SELECT a.*, COUNT(e.id) AS plays, CAST(COALESCE(TOTAL(CASE WHEN e.playTime BETWEEN 0 AND {MAX_PLAY_MS} THEN e.playTime ELSE 0 END), 0) AS INTEGER) AS ms,
+            "SELECT a.*, COALESCE(SUM(CASE WHEN {ok} THEN 1 ELSE 0 END), 0) AS plays, CAST(COALESCE(TOTAL(CASE WHEN e.playTime BETWEEN 0 AND {MAX_PLAY_MS} THEN e.playTime ELSE 0 END), 0) AS INTEGER) AS ms,
                 (SELECT s.thumbnailUrl FROM event e2 JOIN song_artist_map m2 ON m2.songId = e2.songId JOIN song s ON s.id = e2.songId
                   WHERE m2.artistId = a.id AND e2.timestamp >= ?1 AND e2.timestamp < ?2 AND s.thumbnailUrl IS NOT NULL
                   GROUP BY e2.songId ORDER BY TOTAL(CASE WHEN e2.playTime BETWEEN 0 AND {MAX_PLAY_MS} THEN e2.playTime ELSE 0 END) DESC LIMIT 1) AS topThumb
              FROM event e JOIN song_artist_map m ON m.songId = e.songId JOIN artist a ON a.id = m.artistId
              WHERE e.timestamp >= ?1 AND e.timestamp < ?2 AND trim(a.name) != ''
-             GROUP BY a.id ORDER BY ms DESC"
+             GROUP BY a.id HAVING plays > 0 ORDER BY ms DESC"
         )        )?;
         let rows: Vec<StatArtist> = stmt
             .query_map(params![from, to], |r| {
@@ -533,12 +577,13 @@ impl Db {
     /// Most listened albums of `[from, to)` by time.
     pub fn top_albums_between(&self, from: i64, to: i64, limit: usize) -> StorageResult<Vec<StatAlbum>> {
         let conn = self.conn();
+        let ok = counted("e");
         let mut stmt = conn.prepare(&format!(
-            "SELECT s.albumId, COUNT(e.id) AS plays, CAST(COALESCE(TOTAL(CASE WHEN e.playTime BETWEEN 0 AND {MAX_PLAY_MS} THEN e.playTime ELSE 0 END), 0) AS INTEGER) AS ms,
+            "SELECT s.albumId, COALESCE(SUM(CASE WHEN {ok} THEN 1 ELSE 0 END), 0) AS plays, CAST(COALESCE(TOTAL(CASE WHEN e.playTime BETWEEN 0 AND {MAX_PLAY_MS} THEN e.playTime ELSE 0 END), 0) AS INTEGER) AS ms,
                     MAX(s.albumName) AS songAlbumName, MAX(s.thumbnailUrl) AS songThumb, MIN(s.id) AS anySong
              FROM event e JOIN song s ON s.id = e.songId
              WHERE e.timestamp >= ?1 AND e.timestamp < ?2 AND s.albumId IS NOT NULL AND s.albumId != ''
-             GROUP BY s.albumId ORDER BY ms DESC, plays DESC LIMIT ?3"
+             GROUP BY s.albumId HAVING plays > 0 ORDER BY ms DESC, plays DESC LIMIT ?3"
         )        )?;
         let rows: Vec<(String, i64, i64, Option<String>, Option<String>, String)> = stmt
             .query_map(params![from, to, limit as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?
