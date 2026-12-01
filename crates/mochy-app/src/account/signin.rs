@@ -34,6 +34,27 @@ fn helper_path() -> Option<PathBuf> {
     Some(exe.parent()?.join(HELPER))
 }
 
+/// Where the stream walk's JS runtime lives: the same `mochy-signin` exe in
+/// its windowless `--js-helper` mode (signature/`n` challenges, BotGuard
+/// PoTokens for the web/TV fallback clients). `None` when the exe or
+/// WebView2Loader.dll is missing — the walk then skips those clients.
+pub fn js_helper_config() -> Option<mochy_innertube::js::JsConfig> {
+    if !cfg!(windows) {
+        return None;
+    }
+    let exe = helper_path()?;
+    if !exe.exists() || !exe.with_file_name("WebView2Loader.dll").exists() {
+        return None;
+    }
+    let cache = mochy_storage::cache_dir();
+    Some(mochy_innertube::js::JsConfig {
+        helper_exe: exe,
+        player_cache_dir: cache.join("player_js"),
+        webview_dir: cache.join("js_helper_webview"),
+        idle: std::time::Duration::from_secs(60),
+    })
+}
+
 /// A running sign-in window.
 pub struct Helper {
     child: Arc<Mutex<Option<Child>>>,

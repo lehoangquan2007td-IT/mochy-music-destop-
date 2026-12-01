@@ -156,6 +156,10 @@ impl Services {
             .get_or_try_init(|| async move {
                 match YtmClient::new().await {
                     Ok(c) => {
+                        match crate::account::js_helper_config() {
+                            Some(cfg) => c.configure_js_helper(cfg),
+                            None => tracing::info!("JS helper not found: web/TV stream fallback clients disabled"),
+                        }
                         let (a, vd) = auth.lock().map(|g| g.clone()).unwrap_or_default();
                         if a.is_some() {
                             Self::apply_auth(&c, a, vd);
