@@ -1943,6 +1943,12 @@ impl eframe::App for MochyApp {
         if self.integrations.frame(ctx, &self.player, &mut self.settings) {
             self.refresh_library();
         }
+        // --- backups: scheduled cloud backup; "Restart now" after a restore ---
+        if crate::backup::frame(ctx, &self.svc, &mut self.settings) {
+            self.quitting = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        // --- end backups ---
         if let Some(q) = self.search.due_suggestions() {
             let q2 = q.clone();
             self.svc.ytm_call("suggestions", move |c| async move { c.suggestions(&q2).await }, move |r| AppMsg::Suggestions {
@@ -2015,6 +2021,10 @@ impl eframe::App for MochyApp {
                 tracing::error!("failed to launch updater helper: {e}");
             }
         }
+        // --- backups: relaunch after "Restart now" (the restore is applied at startup) ---
+        crate::backup::on_exit();
+        // --- end backups ---
+
     }
 }
 

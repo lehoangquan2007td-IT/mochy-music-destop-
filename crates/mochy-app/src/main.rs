@@ -11,6 +11,7 @@
 mod account;
 mod actions;
 mod app;
+mod backup;
 mod browse;
 mod controller;
 mod db;
@@ -44,6 +45,11 @@ fn main() {
     // Single instance for the GUI (before logging, so a second launch doesn't
     // touch the running app's log): it asks the running app to show itself.
     let gui = !std::env::args().any(|a| a == "--smoke") && std::env::var_os("MOCHY_SHOTS").is_none();
+    // --- backups: "Restart now" after a restore waits for the old window to close ---
+    if gui {
+        backup::startup_cli();
+    }
+    // --- end backups ---
     let instance = if gui {
         match tray::claim_single_instance() {
             Some(i) => Some(i),
@@ -54,6 +60,12 @@ fn main() {
     };
     let log_path = logging::init();
     tracing::info!(version = env!("CARGO_PKG_VERSION"), log = ?log_path, "Mochy Music starting");
+    // --- backups: swap in a staged restore before the database and settings open ---
+    if gui {
+        backup::apply_pending_restore();
+    }
+    // --- end backups ---
+
 
     let rt = match tokio::runtime::Builder::new_multi_thread()
         .worker_threads(4)

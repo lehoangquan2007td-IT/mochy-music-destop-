@@ -430,6 +430,11 @@ pub struct AppSettings {
     /// Auto-update preferences (GitHub Releases).
     #[serde(default)]
     pub updates: UpdateSettings,
+    // --- backups ---
+    /// Backup & restore (local zip + WebDAV cloud backup schedule).
+    #[serde(default)]
+    pub backup: crate::backup_settings::BackupSettings,
+    // --- end backups ---
 }
 
 /// Settings → Updates.
