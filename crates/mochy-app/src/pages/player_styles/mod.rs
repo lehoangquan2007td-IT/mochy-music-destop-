@@ -265,10 +265,20 @@ pub fn paint_cover(ui: &mut Ui, cx: &mut Ctx, now: &NowInfo, art: Rect, tex: Opt
     match l.cover {
         CoverShape::Rounded | CoverShape::Square => {
             let radius = if l.cover == CoverShape::Square { 0.0 } else { l.artwork_radius };
+            // Cover zoom (Android 7c117a8f): below 100% more of the picture shows.
+            let (shown, uv) = match tex {
+                Some(t) if l.cover_zoom < 1.0 => zoomed_cover(t.size_vec2(), art, l.cover_zoom),
+                _ => (art, Rect::NOTHING),
+            };
             if l.cover == CoverShape::Rounded {
-                ui.painter().rect_filled(art.expand(6.0).translate(vec2(0.0, 8.0)), CornerRadius::same((radius + 6.0) as u8), Color32::from_black_alpha(70));
+                ui.painter().rect_filled(shown.expand(6.0).translate(vec2(0.0, 8.0)), CornerRadius::same((radius + 6.0) as u8), Color32::from_black_alpha(70));
             }
-            widgets::paint_artwork(ui, art, tex, radius);
+            match tex {
+                Some(t) if uv != Rect::NOTHING => {
+                    egui::Image::from_texture(t).uv(uv).corner_radius(CornerRadius::same(radius.clamp(0.0, 255.0) as u8)).paint_at(ui, shown);
+                }
+                _ => widgets::paint_artwork(ui, art, tex, radius),
+            }
         }
         CoverShape::Disc | CoverShape::DiscLabel => {
             let angle = spin(ui, "np_disc", now.playing && l.spin_records, 0.9);
@@ -286,6 +296,22 @@ pub fn paint_cover(ui: &mut Ui, cx: &mut Ctx, now: &NowInfo, art: Rect, tex: Opt
             }
         }
     }
+}
+
+/// Android `ZoomedCover`: a picture between fitted (`zoom` 0, the whole
+/// picture) and cropped to fill `art` (`zoom` 1). Returns the rect it covers
+/// inside `art` and the texture UV to draw there.
+pub fn zoomed_cover(tex: Vec2, art: Rect, zoom: f32) -> (Rect, Rect) {
+    if tex.x <= 0.0 || tex.y <= 0.0 || art.width() <= 0.0 || art.height() <= 0.0 {
+        return (art, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)));
+    }
+    let fit = (art.width() / tex.x).min(art.height() / tex.y);
+    let crop = (art.width() / tex.x).max(art.height() / tex.y);
+    let scale = fit + (crop - fit) * zoom.clamp(0.0, 1.0);
+    let img = tex * scale;
+    let shown = vec2(img.x.min(art.width()), img.y.min(art.height()));
+    let uv = Rect::from_center_size(pos2(0.5, 0.5), vec2(shown.x / img.x, shown.y / img.y));
+    (Rect::from_center_size(art.center(), shown), uv)
 }
 
 /// A rotating angle kept in egui memory; turns while `running`.
@@ -468,6 +494,23 @@ fn paint_style_icon(p: &egui::Painter, r: Rect, color: Color32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cover_zoom_fits_or_crops() {
+        let art = Rect::from_min_size(pos2(0.0, 0.0), vec2(100.0, 100.0));
+        // A 16:9 picture: cropped at 1, letterboxed at 0, between in between.
+        let (r, uv) = zoomed_cover(vec2(160.0, 90.0), art, 1.0);
+        assert_eq!(r, art);
+        assert!((uv.width() - 90.0 / 160.0).abs() < 1e-4 && (uv.height() - 1.0).abs() < 1e-4);
+        let (r, uv) = zoomed_cover(vec2(160.0, 90.0), art, 0.0);
+        assert!((r.width() - 100.0).abs() < 1e-3 && (r.height() - 56.25).abs() < 1e-3);
+        assert_eq!(r.center(), art.center());
+        assert!((uv.width() - 1.0).abs() < 1e-4 && (uv.height() - 1.0).abs() < 1e-4);
+        let (r, _) = zoomed_cover(vec2(160.0, 90.0), art, 0.5);
+        assert!(r.height() > 56.25 && r.height() < 100.0 && (r.width() - 100.0).abs() < 1e-3);
+        // A square picture fills the box at any zoom.
+        assert_eq!(zoomed_cover(vec2(50.0, 50.0), art, 0.0).0, art);
+    }
 
     #[test]
     fn begin_frame_applies_requests_and_motion() {

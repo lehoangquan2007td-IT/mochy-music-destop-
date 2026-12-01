@@ -122,6 +122,9 @@ pub struct PlayerLook {
     pub wheel_theme: WheelTheme,
     /// Master motion switch (Android "animations"); off = nothing animates.
     pub animations: bool,
+    /// How far the rounded / square covers fill their box (Android
+    /// `PlayerCoverZoomKey`): 1 crops to fill it, 0 shows the whole picture.
+    pub cover_zoom: f32,
 }
 
 impl Default for PlayerLook {
@@ -143,6 +146,7 @@ impl Default for PlayerLook {
             bedside_warm: true,
             wheel_theme: WheelTheme::Silver,
             animations: true,
+            cover_zoom: 1.0,
         }
     }
 }
@@ -159,6 +163,16 @@ impl PlayerLook {
         }
         self.artwork_radius = self.artwork_radius.clamp(0.0, 64.0);
         self.bedside_dim_secs = self.bedside_dim_secs.min(3600);
+        if !self.cover_zoom.is_finite() {
+            self.cover_zoom = 1.0;
+        }
+        self.cover_zoom = self.cover_zoom.clamp(0.0, 1.0);
+    }
+
+    /// The cover zoom applies to the squared covers only (the disc styles
+    /// crop the picture into the disc).
+    pub fn zoomable_cover(&self) -> bool {
+        matches!(self.cover, CoverShape::Rounded | CoverShape::Square)
     }
 }
 
@@ -178,6 +192,13 @@ mod tests {
         let mut p = partial;
         p.sanitize();
         assert_eq!(p.artwork_scale, 0.6);
+        assert_eq!(p.cover_zoom, 1.0);
+        let mut z = PlayerLook { cover_zoom: f32::NAN, ..Default::default() };
+        z.sanitize();
+        assert_eq!(z.cover_zoom, 1.0);
+        z.cover_zoom = -3.0;
+        z.sanitize();
+        assert_eq!(z.cover_zoom, 0.0);
     }
 
     #[test]

@@ -298,7 +298,7 @@ mod tests {
     fn groups_filter_by_drawn_text() {
         let ctx = egui::Context::default();
         let mut shown: Vec<&str> = Vec::new();
-        let mut run = |q: &str, shown: &mut Vec<&'static str>| {
+        let run = |q: &str, shown: &mut Vec<&'static str>| {
             set_query(&ctx, q);
             for _ in 0..2 {
                 shown.clear();

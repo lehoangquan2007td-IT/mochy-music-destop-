@@ -64,6 +64,9 @@ pub(super) fn panel(ui: &mut Ui, look: &mut PlayerLook) -> Option<PanelPick> {
                 }
             });
             artwork_size(ui, look);
+            if look.zoomable_cover() {
+                super::settings_ui::cover_zoom_row(ui, look);
+            }
             ui.checkbox(&mut look.show_side_panel, tr("Show lyrics / queue beside the player"));
         }
         PlayerStyle::Turntable => {

@@ -177,6 +177,9 @@ pub fn now_playing_section(ui: &mut Ui, s: &mut AppSettings) {
                     ui.add(egui::Slider::new(&mut pl.artwork_radius, 0.0..=64.0).suffix(" px"));
                 });
             }
+            if pl.style == PlayerStyle::Flagship && pl.zoomable_cover() {
+                cover_zoom_row(ui, pl);
+            }
             ui.checkbox(&mut pl.spin_records, tr("Records turn while playing"));
         }
         ui.checkbox(&mut pl.show_format_badge, tr("Audio format badge"));
@@ -207,6 +210,19 @@ pub fn now_playing_section(ui: &mut Ui, s: &mut AppSettings) {
             _ => {}
         }
     });
+}
+
+/// "Cover zoom" (Android 7c117a8f): 100% crops the cover to fill its box,
+/// lower shows more of the picture, 0% the whole of it.
+pub fn cover_zoom_row(ui: &mut Ui, pl: &mut mochy_core::player_look::PlayerLook) {
+    ui.horizontal(|ui| {
+        ui.label(tr("Cover zoom"));
+        let mut pct = pl.cover_zoom * 100.0;
+        if ui.add(egui::Slider::new(&mut pct, 0.0..=100.0).suffix("%").fixed_decimals(0)).changed() {
+            pl.cover_zoom = pct / 100.0;
+        }
+    });
+    hint(ui, tr("Slide left to see the whole cover"));
 }
 
 const ACCENTS: [u32; 8] = [0x8E8E8E, 0xF28BA8, 0xF2A46B, 0xF2D46B, 0x8FD98B, 0x6BBAF2, 0x8C9EF2, 0xB98CF2];
