@@ -148,6 +148,8 @@ pub struct MochyApp {
     update_cancel: Option<Arc<AtomicBool>>,
     /// The user clicked "Check for updates" while a check was already running.
     update_check_manual: bool,
+    // --- Mix It (custom playlist transitions) ---
+    mixit: crate::mixit::ui::MixItUi,
 }
 
 impl MochyApp {
@@ -292,6 +294,7 @@ impl MochyApp {
             update_dl_id: 0,
             update_cancel: None,
             update_check_manual: false,
+            mixit: crate::mixit::ui::MixItUi::new(Some(svc.clone())),
             shots: std::env::var_os("MOCHY_SHOTS").map(|d| ShotRunner { dir: d.into(), started: std::time::Instant::now(), step: 0, taken: false }),
             svc,
             browse: Default::default(),
@@ -693,6 +696,11 @@ impl MochyApp {
             Action::Back => self.nav.back(),
             Action::Forward => self.nav.forward(),
             Action::PlayList { songs, start, shuffle } => {
+                // Mix It: a queue started from a local playlist page follows that playlist's transitions
+                let mixit_playlist = match self.nav.current() {
+                    Route::LocalPlaylist(id) if self.data.playlist_songs.get(id).is_some_and(|l| Arc::ptr_eq(l, &songs)) => Some(id.clone()),
+                    _ => None,
+                };
                 let list = songs.as_ref().clone();
                 if shuffle {
                     let start = if list.len() > 1 { pseudo_rand(list.len()) } else { 0 };
@@ -701,8 +709,10 @@ impl MochyApp {
                 } else {
                     self.player.play_songs(list, start, self.player.queue.shuffle());
                 }
+                self.player.set_mixit_playlist(mixit_playlist.map(|id| (id, self.mixit.store.clone())));
             }
             Action::PlaySong(s) | Action::StartRadio(s) => {
+                self.player.set_mixit_playlist(None);
                 if s.video_id.is_some() {
                     self.player.play_with_radio(s);
                 } else {
@@ -1784,7 +1794,8 @@ impl MochyApp {
                         Route::Library(tab) => lib_ev = pages::library::show(ui, &mut cx, *tab, &self.data, &self.lib, &mut self.browse),
                         Route::LocalPlaylist(id) => {
                             let pl = self.data.playlists.iter().find(|p| p.id == *id);
-                            pages::detail::local_playlist(ui, &mut cx, pl, self.data.playlist_songs.get(id));
+                            self.mixit.sync_settings(&self.settings);
+                            pages::detail::local_playlist(ui, &mut cx, pl, self.data.playlist_songs.get(id), &mut self.mixit);
                         }
                         Route::Album(id) => detail_ev = pages::detail::album(ui, &mut cx, self.data.albums.get(id), &mut self.detail_arc),
                         Route::Artist(id) => detail_ev = pages::detail::artist(ui, &mut cx, self.data.artists.get(id), &mut self.detail_arc),
@@ -1975,6 +1986,17 @@ impl eframe::App for MochyApp {
         self.draw(ui);
         self.handle_dialog(&ctx);
         self.handle_update_modal(&ctx);
+        // Mix It: the transition editor window and what it asks for.
+        self.mixit.show_editor(&ctx, self.accent);
+        for r in self.mixit.take_requests() {
+            match r {
+                crate::mixit::ui::MixItRequest::Preview { playlist_id, songs, index, at_secs } => {
+                    self.player.play_songs(songs.as_ref().clone(), index, false);
+                    self.player.set_mixit_playlist(Some((playlist_id, self.mixit.store.clone())));
+                    self.player.seek_when_started(at_secs);
+                }
+            }
+        }
         // Song editing (songedit): edit window, then refresh what an edit touched.
         crate::songedit::ui::show(&ctx, &self.svc, &mut self.images);
         let edited = crate::songedit::take_changed();

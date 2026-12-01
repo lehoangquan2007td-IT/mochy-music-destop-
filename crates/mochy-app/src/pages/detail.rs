@@ -187,8 +187,8 @@ pub fn playlist(ui: &mut Ui, cx: &mut Ctx, st: Option<&LoadState<(Playlist, Vec<
     None
 }
 
-/// Local (DB) playlist page.
-pub fn local_playlist(ui: &mut Ui, cx: &mut Ctx, pl: Option<&Playlist>, songs: Option<&Arc<Vec<Song>>>) {
+/// Local (DB) playlist page (with its Mix It mode).
+pub fn local_playlist(ui: &mut Ui, cx: &mut Ctx, pl: Option<&Playlist>, songs: Option<&Arc<Vec<Song>>>, mixit: &mut crate::mixit::ui::MixItUi) {
     let Some(pl) = pl else {
         ui.label(RichText::new(tr("Playlist not found")).color(TEXT_DIM));
         return;
@@ -207,7 +207,10 @@ pub fn local_playlist(ui: &mut Ui, cx: &mut Ctx, pl: Option<&Playlist>, songs: O
     let id = pl.id.clone();
     let cover_editable = crate::playlist_cover::can_edit(pl);
     let custom_cover = crate::playlist_cover::has_custom(pl);
+    let song_count = list.len();
     header(ui, cx, src.as_ref(), false, tr("Your playlist"), &pl.name, &sub, pl.description.as_deref(), Some(list), |ui, cx| {
+        // Mix It: craft the transitions between this playlist's songs
+        mixit.header_button(ui, cx, &id, song_count);
         if widgets::accent_button(ui, Icon::More, tr("Rename"), cx.accent, false).clicked() {
             cx.act(Action::RenamePlaylist(id.clone()));
         }
@@ -234,7 +237,8 @@ pub fn local_playlist(ui: &mut Ui, cx: &mut Ctx, pl: Option<&Playlist>, songs: O
         ui.label(RichText::new(tr("This playlist is empty. Add songs from their ⋯ menu.")).color(TEXT_DIM));
         return;
     }
-    widgets::song_list(ui, cx, list, RowOpts { show_album: true, playlist_ctx: Some(&pl.id), ..Default::default() });
+    mixit.bar(ui, cx, &pl.id, list);
+    mixit.song_list(ui, cx, &pl.id, list, RowOpts { show_album: true, playlist_ctx: Some(&pl.id), ..Default::default() });
 }
 
 /// Reuse an `Arc<Vec<Song>>` across frames for the same page id.

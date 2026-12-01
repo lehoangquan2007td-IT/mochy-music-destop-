@@ -22,6 +22,8 @@ mod logging;
 mod lyrics;
 mod lyrics_extras;
 mod media_keys;
+// Mix It (custom playlist transitions)
+mod mixit;
 mod nav;
 mod pages;
 mod playlist_cover;

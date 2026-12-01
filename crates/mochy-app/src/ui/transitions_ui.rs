@@ -363,4 +363,10 @@ fn crossmix_options(ui: &mut Ui, s: &mut AppSettings) {
     hint(ui, tr("Drops and lifts when the energy jumps between songs"));
     ui.checkbox(&mut t.crossmix_always_mix, tr("Always mix"));
     hint(ui, tr("Both songs play together on every change, even when their beats don't line up. Off lets Crossmix drop the next song in at the very end, or just fade."));
+    // --- crossmix without tempo change (Mix It port) ---
+    ui.checkbox(&mut t.crossmix_no_tempo_change, tr("Mix without tempo changes"));
+    hint(ui, tr("Crossmix never speeds a song up: only songs already at one tempo lock on the beat"));
+    if crate::controller::stretch_refused() && !t.crossmix_no_tempo_change {
+        hint(ui, tr("Crossmix now mixes without tempo changes on this PC"));
+    }
 }

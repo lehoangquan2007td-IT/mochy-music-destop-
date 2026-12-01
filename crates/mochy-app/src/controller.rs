@@ -18,6 +18,8 @@ use crate::services::{AppMsg, Services};
 
 mod transitions;
 pub use transitions::{TransitionSnapshot, apply_transition_settings, smoke_transition_settings};
+// Mix It / crossmix without tempo change
+pub use transitions::stretch_refused;
 
 /// "Previous" restarts the track when the position is past this (spec §4.1).
 pub const PREV_RESTART_SECS: f64 = 3.0;
@@ -626,6 +628,8 @@ impl PlayerController {
                 });
             }
             Event::NextStarted { token } => self.on_next_started(token),
+            // Mix It / crossmix without tempo change: stretching couldn't keep up
+            Event::StretchRefused => self.on_stretch_refused(),
             #[allow(unreachable_patterns)]
             _ => {}
         }
