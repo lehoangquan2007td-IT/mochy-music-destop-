@@ -102,6 +102,25 @@ pub struct LyricsView {
     snap_next: bool,
     layout: Option<LayoutCache>,
     last_pos: f64,
+    /// Sharp while scrolling (Android 2b429e5f): after a manual scroll the
+    /// depth-of-field ghost stays off until the page has glided back to the
+    /// song, instead of snapping back on mid-way.
+    was_manual: bool,
+    returning: bool,
+}
+
+/// An automatic recenter farther than this many view heights jumps most of
+/// the way and glides the rest (Android ed7d0496), instead of sweeping
+/// through dozens of lines after a seek.
+const FAR_RECENTER_VIEWS: f32 = 1.2;
+/// …landing this far (view heights) short of the target.
+const RECENTER_GLIDE_VIEWS: f32 = 0.35;
+
+/// Where the scroll should jump to before gliding to `target` (`None` = it's
+/// close enough to glide all the way).
+fn staging_scroll(scroll: f32, target: f32, view_h: f32) -> Option<f32> {
+    let d = target - scroll;
+    (d.abs() > view_h * FAR_RECENTER_VIEWS).then(|| target - d.signum() * view_h * RECENTER_GLIDE_VIEWS)
 }
 
 impl Default for LyricsView {
@@ -117,6 +136,8 @@ impl Default for LyricsView {
             snap_next: true,
             layout: None,
             last_pos: f64::NAN,
+            was_manual: false,
+            returning: false,
         }
     }
 }
@@ -263,6 +284,8 @@ impl LyricsView {
         self.snap_next = true;
         self.layout = None;
         self.manual_until = f64::NEG_INFINITY;
+        self.was_manual = false;
+        self.returning = false;
     }
 
     fn synced(&mut self, ui: &mut Ui, lyrics: &Lyrics, pos: f64, offset_ms: i32, accent: Color32) -> Option<f64> {
@@ -337,11 +360,18 @@ impl LyricsView {
             self.scroll = self.scroll.clamp(min_scroll, max_scroll);
         }
         let manual = now < self.manual_until;
+        if self.was_manual && !manual {
+            self.returning = true;
+        }
+        self.was_manual = manual;
         let prev_scroll = self.scroll;
         if self.snap_next {
             self.scroll = target;
             self.snap_next = false;
         } else if !manual {
+            if let Some(stage) = staging_scroll(self.scroll, target, view_h) {
+                self.scroll = stage;
+            }
             let k = 1.0 - (-dt * 6.5).exp();
             self.scroll += (target - self.scroll) * k;
             if (target - self.scroll).abs() < 0.25 {
@@ -350,6 +380,11 @@ impl LyricsView {
         }
         let remaining = target - self.scroll;
         let animating = (self.scroll - prev_scroll).abs() > 0.01 || remaining.abs() > 0.25;
+        if self.returning && remaining.abs() < 1.0 {
+            self.returning = false;
+        }
+        // No ghost while the reader scrolls around or the page glides back.
+        let hold_sharp = manual || self.returning;
 
         // ---------------- painting ----------------
         let pointer = resp.hover_pos();
@@ -479,7 +514,7 @@ impl LyricsView {
                         let lit_col = Color32::from_white_alpha(alpha_u8(bright_alpha));
 
                         // Soft ghost for far-away lines (cheap stand-in for blur).
-                        if self.blur && !manual && dist >= 2.0 && !hl {
+                        if self.blur && !hold_sharp && dist >= 2.0 && !hl {
                             let r = (dist - 1.0).min(4.0) * 0.6;
                             let ghost = Color32::from_white_alpha(alpha_u8(dim_alpha * 0.22));
                             for off in [vec2(r, 0.0), vec2(-r, 0.0), vec2(0.0, r), vec2(0.0, -r)] {
@@ -1105,6 +1140,16 @@ mod tests {
             assert!(build_layout_with(&painter, &lyrics, 600.0, 30.0, 0, &opts).total_h > plain.total_h);
         });
         out.textures_delta.clear();
+    }
+
+    #[test]
+    fn far_recenters_jump_then_glide() {
+        let view_h = 600.0;
+        assert_eq!(staging_scroll(0.0, 500.0, view_h), None, "under a screen away: glide");
+        let s = staging_scroll(0.0, 5000.0, view_h).unwrap();
+        assert!((s - (5000.0 - 0.35 * 600.0)).abs() < 1e-3, "lands short of the target: {s}");
+        let s = staging_scroll(5000.0, 100.0, view_h).unwrap();
+        assert!(s > 100.0 && s < 400.0, "from below too: {s}");
     }
 
     #[test]
