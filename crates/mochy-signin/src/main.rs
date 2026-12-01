@@ -8,7 +8,12 @@
 //! ```text
 //! mochy-signin --profile <dir> [--fresh] [--lang vi|en]   # run by mochy-app
 //! mochy-signin                                            # double-clicked
+//! mochy-signin --js-helper [--data <dir>]                 # run by mochy-app's stream walk
 //! ```
+//!
+//! `--js-helper` is a different, windowless mode: the hidden WebView2 that
+//! solves YouTube's signature/`n` challenges and mints BotGuard PoTokens for
+//! the stream fallback clients (see `js_helper.rs`).
 //!
 //! Run by mochy-app (`--profile`), on success it prints one JSON line to
 //! stdout and exits 0: `{"cookie": "...", "dataSyncId": "...", "visitorData": "..."}`.
@@ -21,6 +26,8 @@
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+#[cfg(windows)]
+mod js_helper;
 #[cfg(windows)]
 mod login;
 
@@ -35,6 +42,10 @@ fn main() {
     use std::path::PathBuf;
 
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // Run by mochy-app's stream walk: hidden JS runtime, never a window.
+    if args.iter().any(|a| a == mochy_innertube::js::protocol::HELPER_SWITCH) {
+        js_helper::run(&args);
+    }
     let mut profile: Option<PathBuf> = None;
     let mut fresh = false;
     let mut vi = false;

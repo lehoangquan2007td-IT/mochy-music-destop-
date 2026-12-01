@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>mochy js helper</title>
+<!--
+  Page of `mochy-signin --js-helper` (see src/js_helper.rs). Served by the
+  host itself at https://www.youtube.com/ (every request is intercepted; the
+  WebView has no network). It answers the JSON-lines protocol of
+  mochy_innertube::js::protocol through window.ipc.postMessage.
+
+  - Signature / n challenges: yt-dlp/ejs solver (yt.solver.js, bundled with
+    meriyah + astring; see assets/solver/LICENSES.txt) over the player script,
+    as in Android's EjsNTransformSolver.
+  - BotGuard / PoToken: the functions below are adapted from Mochy Music for
+    Android's assets/po_token.html (GPL-3.0; itself after NewPipe / BgUtils).
+-->
+<script src="/mochy-helper/yt.solver.js"></script>
+<script>
+'use strict';
+
+// ---------------------------------------------------------------- BotGuard
+
+var bgVmFunctions = null;
+var webPoSignalOutput = null;
+var poTokenMinter = null;
+
+function loadBotGuard(challengeData) {
+  var bgVm = window[challengeData.globalName];
+  var bgProgram = challengeData.program;
+  bgVmFunctions = null;
+  if (!bgVm) throw new Error('[BotGuardClient]: VM not found in the global object');
+  if (!bgVm.a) throw new Error('[BotGuardClient]: Could not load program');
+  var vmFunctionsCallback = function (asyncSnapshotFunction, shutdownFunction, passEventFunction, checkCameraFunction) {
+    bgVmFunctions = {
+      asyncSnapshotFunction: asyncSnapshotFunction,
+      shutdownFunction: shutdownFunction,
+      passEventFunction: passEventFunction,
+      checkCameraFunction: checkCameraFunction
+    };
+  };
+  try {
+    bgVm.a(bgProgram, vmFunctionsCallback, true, undefined, function () {}, [[], []]);
+  } catch (e) {
+    throw new Error('[BotGuardClient]: Failed to execute program: ' + e.message);
+  }
+  return new Promise(function (resolve, reject) {
+    var attempts = 0;
+    var timer = setInterval(function () {
+      if (bgVmFunctions && bgVmFunctions.asyncSnapshotFunction) {
+        clearInterval(timer);
+        resolve({ vmFunctions: bgVmFunctions });
+      } else if (attempts++ >= 10000) {
+        clearInterval(timer);
+        reject(new Error('[BotGuardClient]: Timeout waiting for asyncSnapshotFunction'));
+      }
+    }, 1);
+  });
+}
+
+function snapshot(botguard, args) {
+  return new Promise(function (resolve, reject) {
+    try {
+      botguard.vmFunctions.asyncSnapshotFunction(function (response) { resolve(response); },
+        [args.contentBinding, args.signedTimestamp, args.webPoSignalOutput, args.skipPrivacyBuffer]);
+    } catch (e) {
+      reject(new Error('[BotGuardClient]: Snapshot failed: ' + e.message));
+    }
+  });
+}
+
+function runBotGuard(challengeData) {
+  var interpreter = challengeData.interpreterJavascript.privateDoNotAccessOrElseSafeScriptWrappedValue;
+  if (!interpreter) throw new Error('[BotGuardClient]: Could not load VM - no interpreter JavaScript');
+  new Function(interpreter)();
+  var signals = [];
+  return loadBotGuard({ globalName: challengeData.globalName, program: challengeData.program })
+    .then(function (botguard) { return snapshot(botguard, { webPoSignalOutput: signals }); })
+    .then(function (botguardResponse) { return { webPoSignalOutput: signals, botguardResponse: botguardResponse }; });
+}
+
+async function createPoTokenMinter(signals, integrityToken) {
+  var getMinter = signals && signals[0];
+  if (typeof getMinter !== 'function') throw new Error('PMD:Undefined - webPoSignalOutput[0] is not a function');
+  var minter = getMinter(integrityToken);
+  if (minter && typeof minter.then === 'function') minter = await minter;
+  if (typeof minter !== 'function') throw new Error('APF:NotFunction - mint callback is not a function');
+  poTokenMinter = minter;
+}
+
+async function obtainPoToken(identifier) {
+  if (!poTokenMinter) throw new Error('MNT:NotInit - minter not created');
+  var result = poTokenMinter(identifier);
+  if (result && typeof result.then === 'function') result = await result;
+  if (!(result instanceof Uint8Array)) throw new Error('ODM:Invalid - mint result is not a Uint8Array');
+  return result;
+}
+
+// ------------------------------------------------------------- dispatcher
+
+window.__mochy = (function () {
+  var solvers = null;
+  var solverHash = null;
+
+  function post(obj) { window.ipc.postMessage(JSON.stringify(obj)); }
+  // The esbuild bundle exposes `jsc.default`; older rollup builds `jsc` itself.
+  function solverMain() {
+    if (typeof jsc === 'function') return jsc;
+    if (typeof jsc === 'object' && jsc && typeof jsc.default === 'function') return jsc.default;
+    throw new Error('solver script not loaded');
+  }
+  function ok(id, result) { post({ id: id, ok: true, result: result }); }
+  function fail(id, e) {
+    var msg = (e && e.message) ? e.message : String(e);
+    post({ id: id, ok: false, error: msg.slice(0, 2000) });
+  }
+
+  function loadPlayer(req) {
+    var xhr = new XMLHttpRequest();
+    xhr.open('GET', '/mochy-helper/player.js?h=' + encodeURIComponent(req.hash), true);
+    xhr.onload = function () {
+      try {
+        var code = xhr.responseText;
+        if (xhr.status !== 200 || !code || code.length < 1000) {
+          fail(req.id, 'player script not available (' + xhr.status + ')');
+          return;
+        }
+        var out = solverMain()({ type: 'player', player: code, requests: [], output_preprocessed: true });
+        if (!out || out.type === 'error') {
+          fail(req.id, 'solver preprocess: ' + (out ? out.error : 'no output'));
+          return;
+        }
+        var r = { n: null, sig: null };
+        (new Function('_result', out.preprocessed_player))(r);
+        solvers = r;
+        solverHash = req.hash;
+        ok(req.id, { n: typeof r.n === 'function', sig: typeof r.sig === 'function' });
+      } catch (e) {
+        solvers = null;
+        solverHash = null;
+        fail(req.id, e);
+      }
+    };
+    xhr.onerror = function () { fail(req.id, 'could not read the player script'); };
+    xhr.send();
+  }
+
+  function solveAll(fn, inputs) {
+    var out = {};
+    if (typeof fn !== 'function') return out;
+    for (var i = 0; i < inputs.length; i++) {
+      try {
+        var v = fn(inputs[i]);
+        if (typeof v === 'string' && v.length) out[inputs[i]] = v;
+      } catch (e) { /* one bad challenge does not sink the rest */ }
+    }
+    return out;
+  }
+
+  function solve(req) {
+    if (!solvers || solverHash !== req.hash) {
+      fail(req.id, 'player ' + req.hash + ' not loaded');
+      return;
+    }
+    ok(req.id, { sig: solveAll(solvers.sig, req.sig || []), n: solveAll(solvers.n, req.n || []) });
+  }
+
+  function handle(req) {
+    try {
+      switch (req.op) {
+        case 'ping': ok(req.id, 'pong'); break;
+        case 'load_player': loadPlayer(req); break;
+        case 'solve': solve(req); break;
+        case 'bg_run':
+          runBotGuard(req.challenge).then(function (r) {
+            webPoSignalOutput = r.webPoSignalOutput;
+            ok(req.id, { botguard_response: r.botguardResponse });
+          }, function (e) { fail(req.id, e); });
+          break;
+        case 'bg_minter':
+          createPoTokenMinter(webPoSignalOutput, new Uint8Array(req.integrity_token))
+            .then(function () { ok(req.id, {}); }, function (e) { fail(req.id, e); });
+          break;
+        case 'bg_mint':
+          obtainPoToken(new TextEncoder().encode(req.identifier))
+            .then(function (u8) { ok(req.id, { token: Array.from(u8) }); }, function (e) { fail(req.id, e); });
+          break;
+        default: fail(req.id, 'unknown op ' + req.op);
+      }
+    } catch (e) {
+      fail(req.id, e);
+    }
+  }
+
+  window.addEventListener('load', function () {
+    var solver = false;
+    try { solver = typeof solverMain() === 'function'; } catch (e) { /* reported below */ }
+    post({ event: 'ready', solver: solver });
+  });
+  return Object.freeze({ handle: handle });
+})();
+</script>
+</head><body></body></html>
