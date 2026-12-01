@@ -14,6 +14,7 @@ pub enum SettingsEvent {
     SetOutputDevice(Option<String>),
     ClearArtCache,
     OpenDir(PathBuf),
+    CheckUpdates,
 }
 
 pub struct SettingsCtx<'a> {
@@ -21,6 +22,7 @@ pub struct SettingsCtx<'a> {
     pub log_file: Option<&'a PathBuf>,
     pub ytm_status: Option<&'a Result<(), String>>,
     pub db_error: Option<&'a String>,
+    pub checking_updates: bool,
 }
 
 fn group(ui: &mut Ui, title: &str, body: impl FnOnce(&mut Ui)) {
@@ -225,6 +227,23 @@ pub fn show(ui: &mut Ui, s: &mut AppSettings, sc: SettingsCtx) -> Vec<SettingsEv
             }
             None => hint(ui, tr("YouTube Music: connecting…")),
         }
+    });
+
+    // ---- Updates -----------------------------------------------------------------
+    group(ui, tr("Updates"), |ui| {
+        ui.checkbox(&mut s.updates.auto_check, tr("Automatically check for updates on startup"));
+        ui.horizontal(|ui| {
+            let label = if sc.checking_updates {
+                tr("Checking for updates…")
+            } else {
+                tr("Check for updates")
+            };
+            if ui.add_enabled(!sc.checking_updates, egui::Button::new(label)).clicked() {
+                ev.push(SettingsEvent::CheckUpdates);
+            }
+            hint(ui, &format!("{} v{}", tr("Current version:"), env!("CARGO_PKG_VERSION")));
+        });
+        hint(ui, tr("Updating only replaces the app executable; your login session and Audio Lab settings are preserved."));
     });
 
     // ---- About -------------------------------------------------------------------

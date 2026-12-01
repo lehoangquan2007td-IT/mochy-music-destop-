@@ -427,6 +427,25 @@ pub struct AppSettings {
     /// Taste profile ("Gu của bạn"): radio ordering and excluded playlists.
     #[serde(default)]
     pub taste: TasteSettings,
+    /// Auto-update preferences (GitHub Releases).
+    #[serde(default)]
+    pub updates: UpdateSettings,
+}
+
+/// Settings → Updates.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UpdateSettings {
+    /// Automatically check GitHub Releases on startup.
+    pub auto_check: bool,
+    /// Version string the user chose to skip (e.g. "0.1.7").
+    pub ignored_version: Option<String>,
+}
+
+impl Default for UpdateSettings {
+    fn default() -> Self {
+        Self { auto_check: true, ignored_version: None }
+    }
 }
 
 /// Taste profile options.

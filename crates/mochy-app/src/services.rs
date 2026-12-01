@@ -44,6 +44,8 @@ pub enum AppMsg {
     Account(crate::account::AccountMsg),
     /// Tray icon click / menu pick, or a second launch asking to show the window.
     Tray(crate::tray::TrayCmd),
+    /// GitHub Releases auto-updater progress / result.
+    Update(crate::updater::UpdateMsg),
 }
 
 pub enum LibraryMsg {

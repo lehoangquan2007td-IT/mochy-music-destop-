@@ -33,9 +33,14 @@ mod stream_facts;
 mod taste;
 mod tray;
 mod ui;
+mod updater;
 mod widgets;
 
 fn main() {
+    if let Some(code) = updater::maybe_handle_cli() {
+        std::process::exit(code);
+    }
+
     // Single instance for the GUI (before logging, so a second launch doesn't
     // touch the running app's log): it asks the running app to show itself.
     let gui = !std::env::args().any(|a| a == "--smoke") && std::env::var_os("MOCHY_SHOTS").is_none();

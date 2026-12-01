@@ -137,6 +137,17 @@ pub struct MochyApp {
     quitting: bool,
     /// Signed-in YouTube account (sign-in window, sync, youtube.com mixes).
     account: crate::account::YtAccount,
+    /// Auto-updater state & centered modal.
+    update_state: crate::updater::UpdateState,
+    update_modal_open: bool,
+    /// Staging folder + version of a downloaded update, applied in `on_exit`.
+    pending_update: Option<(PathBuf, String)>,
+    /// Id of the current download attempt (messages with another id are stale).
+    update_dl_id: u64,
+    /// Cancel flag of the running download.
+    update_cancel: Option<Arc<AtomicBool>>,
+    /// The user clicked "Check for updates" while a check was already running.
+    update_check_manual: bool,
 }
 
 impl MochyApp {
@@ -275,6 +286,12 @@ impl MochyApp {
             tray,
             hidden_to_tray: false,
             quitting: false,
+            update_state: crate::updater::UpdateState::Idle,
+            update_modal_open: false,
+            pending_update: None,
+            update_dl_id: 0,
+            update_cancel: None,
+            update_check_manual: false,
             shots: std::env::var_os("MOCHY_SHOTS").map(|d| ShotRunner { dir: d.into(), started: std::time::Instant::now(), step: 0, taken: false }),
             svc,
             browse: Default::default(),
@@ -283,6 +300,45 @@ impl MochyApp {
         app.load_home();
         app.refresh_library();
         app.refresh_devices();
+        // Result of an update that just ran (the helper relaunched us).
+        if let Some(message) = crate::updater::take_last_error() {
+            app.update_state = crate::updater::UpdateState::Error { info: None, message };
+            app.update_modal_open = true;
+        } else if crate::updater::launched_after_update() {
+            app.toast(format!("{} v{}", tr("Updated to"), crate::updater::CURRENT_VERSION));
+        }
+        #[cfg(debug_assertions)]
+        let preview = std::env::args().any(|a| a == "--preview-update") || std::env::var_os("MOCHY_PREVIEW_UPDATE").is_some();
+        #[cfg(not(debug_assertions))]
+        let preview = false;
+        if preview {
+            app.update_state = crate::updater::UpdateState::Available(crate::updater::ReleaseInfo {
+                version: "0.1.9".into(),
+                tag: "v0.1.9".into(),
+                title: "Mochy Music Desktop v0.1.9".into(),
+                notes: "\
+# Mochy Music Desktop v0.1.9\n\n\
+## Tính năng mới\n\
+- Tự động kiểm tra và cập nhật phiên bản mới trực tiếp từ GitHub Releases.\n\
+- Giữ nguyên 100% tài khoản YouTube Music đã đăng nhập (yt_session.bin) và toàn bộ cấu hình Audio Lab (EQ, AutoEq, Loudness, ReplayGain).\n\
+- Bổ sung giao diện Now Playing với nhiều phong cách mới (Flagship, Classic, Turntable, Bedside).\n\
+- Hỗ trợ chạy nền dưới khay hệ thống (System Tray) và khởi động đơn phiên bản.\n\n\
+## Cải thiện & Sửa lỗi\n\
+- Sửa triệt để lỗi lời bài hát chạy trước nhạc.\n\
+- Tối ưu tốc độ tải ảnh bìa độ phân giải cao (maxres) và cắt dải đen tự động.\n\
+- Cải thiện độ mượt cuộn trang Explore, Moods & Genres, và Library.\n\
+- Nâng cấp ổn định kết nối InnerTube và fallback stream.\n\n\
+## Gói tải về\n\
+- File: mochy-music-desktop-v0.1.9-windows-x64.zip (~14.5 MB)".into(),
+                download_url: "https://github.com/lehoangquan2007td-IT/mochy-music-destop-/releases".into(),
+                asset_name: "mochy-music-desktop-v0.1.9-windows-x64.zip".into(),
+                size_bytes: 15_204_352,
+                sha256: None,
+            });
+            app.update_modal_open = true;
+        } else if app.settings.updates.auto_check && app.shots.is_none() && !app.update_modal_open {
+            app.check_updates(false);
+        }
         app
     }
 
@@ -552,6 +608,7 @@ impl MochyApp {
                 let effects = self.browse.on_msg(ctx, m, &self.svc);
                 self.run_browse_effects(effects);
             }
+            AppMsg::Update(m) => self.on_update_msg(ctx, m),
         }
     }
 
@@ -887,6 +944,457 @@ impl MochyApp {
             self.refresh_playlists();
         } else if close {
             self.dialog = None;
+        }
+    }
+
+    fn check_updates(&mut self, manual: bool) {
+        use crate::updater::UpdateState;
+        match self.update_state {
+            // A check is already running: remember the click so its result is reported.
+            UpdateState::Checking => {
+                self.update_check_manual |= manual;
+                return;
+            }
+            UpdateState::Downloading { .. } => return,
+            _ => {}
+        }
+        self.update_state = UpdateState::Checking;
+        self.update_check_manual = manual;
+        let bus = self.svc.bus.clone();
+        self.svc.spawn(async move {
+            crate::updater::check_for_updates(bus, manual).await;
+        });
+    }
+
+    fn start_update_download(&mut self, info: crate::updater::ReleaseInfo) {
+        if let Some(c) = self.update_cancel.take() {
+            c.store(true, Ordering::Relaxed);
+        }
+        self.update_dl_id += 1;
+        let id = self.update_dl_id;
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.update_cancel = Some(cancel.clone());
+        self.update_state = crate::updater::UpdateState::Downloading {
+            info: info.clone(),
+            downloaded: 0,
+            total: (info.size_bytes > 0).then_some(info.size_bytes),
+        };
+        let bus = self.svc.bus.clone();
+        self.svc.spawn(async move {
+            crate::updater::download_and_prepare(bus, info, id, cancel).await;
+        });
+    }
+
+    /// Cancel the running download and go back to the "update available" view.
+    fn cancel_update_download(&mut self) {
+        use crate::updater::UpdateState;
+        if let Some(c) = self.update_cancel.take() {
+            c.store(true, Ordering::Relaxed);
+        }
+        self.update_dl_id += 1; // ignore whatever the cancelled task still sends
+        if let UpdateState::Downloading { info, .. } = std::mem::take(&mut self.update_state) {
+            self.update_state = UpdateState::Available(info);
+        }
+    }
+
+    fn on_update_msg(&mut self, ctx: &egui::Context, msg: crate::updater::UpdateMsg) {
+        use crate::updater::{UpdateMsg, UpdateState};
+        match msg {
+            UpdateMsg::Checked { manual, result } => {
+                let manual = manual || std::mem::take(&mut self.update_check_manual);
+                match result {
+                Ok(Some(info)) => {
+                    let skipped = !manual
+                        && self.settings.updates.ignored_version.as_deref() == Some(info.version.as_str());
+                    if skipped {
+                        self.update_state = UpdateState::Idle;
+                    } else {
+                        self.update_state = UpdateState::Available(info);
+                        self.update_modal_open = true;
+                    }
+                }
+                Ok(None) => {
+                    self.update_state = UpdateState::Idle;
+                    if manual {
+                        self.toast(tr("You are on the latest version"));
+                    }
+                }
+                Err(e) => {
+                    if manual {
+                        self.update_state = UpdateState::Error { info: None, message: e };
+                        self.update_modal_open = true;
+                    } else {
+                        self.update_state = UpdateState::Idle;
+                    }
+                }
+                }
+            }
+            UpdateMsg::Progress { id, .. } | UpdateMsg::ReadyToInstall { id, .. } | UpdateMsg::Error { id, .. }
+                if id != self.update_dl_id => {}
+            UpdateMsg::Progress { downloaded, total, .. } => {
+                if let UpdateState::Downloading { downloaded: d, total: t, .. } = &mut self.update_state {
+                    *d = downloaded;
+                    *t = total;
+                }
+            }
+            UpdateMsg::ReadyToInstall { staging, version, .. } => {
+                self.update_cancel = None;
+                self.pending_update = Some((staging, version));
+                self.quitting = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            UpdateMsg::Error { message, .. } => {
+                self.update_cancel = None;
+                let info = match std::mem::take(&mut self.update_state) {
+                    UpdateState::Downloading { info, .. } | UpdateState::Available(info) => Some(info),
+                    UpdateState::Error { info, .. } => info,
+                    _ => None,
+                };
+                self.update_state = UpdateState::Error { info, message };
+                self.update_modal_open = true;
+            }
+        }
+    }
+
+    fn handle_update_modal(&mut self, ctx: &egui::Context) {
+        use crate::updater::UpdateState;
+        if !self.update_modal_open {
+            return;
+        }
+        let mut start_download: Option<crate::updater::ReleaseInfo> = None;
+        let mut close_modal = false;
+        let mut skip_version: Option<String> = None;
+        let mut cancel_download = false;
+
+        // Spotify / Linear dark-mode tonal elevation stack:
+        // App canvas (#121212) < Elevated Modal (#222226) > Inset Changelog (#161619)
+        let modal_bg = Color32::from_rgb(0x22, 0x22, 0x26);
+        let inset_bg = Color32::from_rgb(0x16, 0x16, 0x19);
+        let border_subtle = Color32::from_rgb(0x34, 0x34, 0x3A);
+        let text_primary = Color32::WHITE;
+        let text_secondary = Color32::from_rgb(0xB3, 0xB3, 0xB3);
+        let text_muted = Color32::from_rgb(0x8E, 0x8E, 0x96);
+
+        let modal_frame = egui::Frame::new()
+            .fill(modal_bg)
+            .stroke(egui::Stroke::new(1.0, border_subtle))
+            .corner_radius(16)
+            .inner_margin(egui::Margin::symmetric(28, 24))
+            .shadow(egui::epaint::Shadow {
+                offset: [0, 16],
+                blur: 32,
+                spread: 0,
+                color: Color32::from_black_alpha(175),
+            });
+
+        let modal = egui::Modal::new(Id::unique("mochy_update_modal"))
+            .frame(modal_frame)
+            .backdrop_color(Color32::from_black_alpha(170))
+            .show(ctx, |ui| {
+                ui.set_width(500.0);
+                ui.spacing_mut().item_spacing.y = 0.0;
+
+                match &self.update_state {
+                    UpdateState::Available(info) => {
+                        // ---- Header (with top-right X dismiss button) ----
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 14.0;
+                            egui::Frame::new()
+                                .fill(Color32::from_rgb(0x2C, 0x2C, 0x32))
+                                .corner_radius(12)
+                                .inner_margin(8)
+                                .show(ui, |ui| {
+                                    if let Some(tex) = &self.logo {
+                                        ui.image((tex.id(), egui::vec2(32.0, 32.0)));
+                                    } else {
+                                        ui.allocate_space(egui::vec2(32.0, 32.0));
+                                    }
+                                });
+
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 4.0;
+                                ui.label(
+                                    RichText::new(tr("New update available"))
+                                        .size(21.0)
+                                        .strong()
+                                        .color(text_primary),
+                                );
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    ui.label(
+                                        RichText::new(format!("v{}", crate::updater::CURRENT_VERSION))
+                                            .size(13.0)
+                                            .color(text_muted),
+                                    );
+                                    ui.label(RichText::new("→").size(13.0).color(text_muted));
+                                    ui.label(
+                                        RichText::new(format!("v{}", info.version))
+                                            .size(13.0)
+                                            .strong()
+                                            .color(theme::readable_on_black(self.accent)),
+                                    );
+                                    if info.size_bytes > 0 {
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "·  {:.1} MB",
+                                                info.size_bytes as f64 / (1024.0 * 1024.0)
+                                            ))
+                                            .size(13.0)
+                                            .color(text_muted),
+                                        );
+                                    }
+                                });
+                            });
+
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                                let x_btn = egui::Button::new(
+                                    RichText::new("✕").size(15.0).color(text_secondary),
+                                )
+                                .fill(Color32::TRANSPARENT)
+                                .corner_radius(255)
+                                .min_size(egui::vec2(30.0, 30.0));
+                                if ui.add(x_btn).clicked() {
+                                    close_modal = true;
+                                }
+                            });
+                        });
+
+                        ui.add_space(12.0);
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(tr(
+                                    "Updating only replaces the app executable; your login session and Audio Lab settings are preserved.",
+                                ))
+                                .size(13.0)
+                                .color(text_secondary),
+                            )
+                            .wrap(),
+                        );
+
+                        ui.add_space(18.0);
+                        ui.label(
+                            RichText::new(tr("What's new in this update"))
+                                .size(12.0)
+                                .strong()
+                                .color(text_muted),
+                        );
+                        ui.add_space(8.0);
+
+                        // ---- Inset Scrollable Changelog Box ----
+                        let notes_text = if info.notes.is_empty() {
+                            tr("No release notes provided.")
+                        } else {
+                            info.notes.as_str()
+                        };
+                        egui::Frame::new()
+                            .fill(inset_bg)
+                            .stroke(egui::Stroke::new(1.0, Color32::from_rgb(0x2D, 0x2D, 0x32)))
+                            .corner_radius(12)
+                            .inner_margin(16)
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                egui::ScrollArea::vertical()
+                                    .id_salt("update_release_notes")
+                                    .max_height(230.0)
+                                    .auto_shrink([false, true])
+                                    .show(ui, |ui| {
+                                        render_release_notes(ui, notes_text, self.accent);
+                                    });
+                            });
+
+                        // ---- Footer Actions (24px separation, right-aligned primary) ----
+                        ui.add_space(24.0);
+                        ui.horizontal(|ui| {
+                            let skip_btn = egui::Button::new(
+                                RichText::new(tr("Skip this version"))
+                                    .size(13.0)
+                                    .color(text_muted),
+                            )
+                            .fill(Color32::TRANSPARENT)
+                            .corner_radius(255)
+                            .min_size(egui::vec2(0.0, 38.0));
+                            if ui.add(skip_btn).clicked() {
+                                skip_version = Some(info.version.clone());
+                                close_modal = true;
+                            }
+
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.spacing_mut().item_spacing.x = 10.0;
+                                let accept_btn = egui::Button::new(
+                                    RichText::new(tr("Update & Restart"))
+                                        .size(13.5)
+                                        .strong()
+                                        .color(theme::on_color(self.accent)),
+                                )
+                                .fill(self.accent)
+                                .corner_radius(255)
+                                .min_size(egui::vec2(188.0, 40.0));
+                                if ui.add(accept_btn).clicked() {
+                                    start_download = Some(info.clone());
+                                }
+
+                                let decline_btn = egui::Button::new(
+                                    RichText::new(tr("Later"))
+                                        .size(13.5)
+                                        .strong()
+                                        .color(text_primary),
+                                )
+                                .fill(Color32::from_rgb(0x32, 0x32, 0x38))
+                                .corner_radius(255)
+                                .min_size(egui::vec2(92.0, 40.0));
+                                if ui.add(decline_btn).clicked() {
+                                    close_modal = true;
+                                }
+                            });
+                        });
+                    }
+                    UpdateState::Downloading { info, downloaded, total } => {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 14.0;
+                            egui::Frame::new()
+                                .fill(Color32::from_rgb(0x2C, 0x2C, 0x32))
+                                .corner_radius(12)
+                                .inner_margin(8)
+                                .show(ui, |ui| {
+                                    if let Some(tex) = &self.logo {
+                                        ui.image((tex.id(), egui::vec2(32.0, 32.0)));
+                                    }
+                                });
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 4.0;
+                                ui.label(
+                                    RichText::new(tr("Downloading update…"))
+                                        .size(20.0)
+                                        .strong()
+                                        .color(text_primary),
+                                );
+                                ui.label(
+                                    RichText::new(format!("v{} — {}", info.version, info.asset_name))
+                                        .size(13.0)
+                                        .color(text_secondary),
+                                );
+                            });
+                        });
+
+                        let frac = match total {
+                            Some(t) if *t > 0 => (*downloaded as f32 / *t as f32).clamp(0.0, 1.0),
+                            _ => 0.0,
+                        };
+                        ui.add_space(20.0);
+                        ui.add(
+                            egui::ProgressBar::new(frac)
+                                .fill(self.accent)
+                                .corner_radius(255)
+                                .desired_height(12.0)
+                                .show_percentage()
+                                .animate(true),
+                        );
+                        ui.add_space(10.0);
+                        let progress_txt = match total {
+                            Some(t) if *t > 0 => format!(
+                                "{:.1} / {:.1} MB",
+                                *downloaded as f64 / (1024.0 * 1024.0),
+                                *t as f64 / (1024.0 * 1024.0)
+                            ),
+                            _ => format!("{:.1} MB", *downloaded as f64 / (1024.0 * 1024.0)),
+                        };
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(progress_txt).size(12.5).color(text_muted));
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let cancel_btn = egui::Button::new(
+                                    RichText::new(tr("Cancel")).size(13.5).strong().color(text_primary),
+                                )
+                                .fill(Color32::from_rgb(0x32, 0x32, 0x38))
+                                .corner_radius(255)
+                                .min_size(egui::vec2(92.0, 34.0));
+                                if ui.add(cancel_btn).clicked() {
+                                    cancel_download = true;
+                                }
+                            });
+                        });
+                    }
+                    UpdateState::Error { info, message } => {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(tr("Update failed"))
+                                    .size(20.0)
+                                    .strong()
+                                    .color(Color32::from_rgb(0xFF, 0x8A, 0x8A)),
+                            );
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let x_btn = egui::Button::new(
+                                    RichText::new("✕").size(15.0).color(text_secondary),
+                                )
+                                .fill(Color32::TRANSPARENT)
+                                .corner_radius(255)
+                                .min_size(egui::vec2(30.0, 30.0));
+                                if ui.add(x_btn).clicked() {
+                                    close_modal = true;
+                                }
+                            });
+                        });
+                        ui.add_space(14.0);
+                        egui::Frame::new()
+                            .fill(inset_bg)
+                            .stroke(egui::Stroke::new(1.0, Color32::from_rgb(0x66, 0x2B, 0x2B)))
+                            .corner_radius(12)
+                            .inner_margin(14)
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.add(egui::Label::new(RichText::new(message).size(13.5).color(text_secondary)).wrap());
+                            });
+                        ui.add_space(22.0);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing.x = 10.0;
+                            if let Some(rel) = info {
+                                let retry_btn = egui::Button::new(
+                                    RichText::new(tr("Retry"))
+                                        .size(13.5)
+                                        .strong()
+                                        .color(theme::on_color(self.accent)),
+                                )
+                                .fill(self.accent)
+                                .corner_radius(255)
+                                .min_size(egui::vec2(116.0, 38.0));
+                                if ui.add(retry_btn).clicked() {
+                                    start_download = Some(rel.clone());
+                                }
+                            }
+                            let close_btn = egui::Button::new(
+                                RichText::new(tr("Close")).size(13.5).strong().color(text_primary),
+                            )
+                            .fill(Color32::from_rgb(0x32, 0x32, 0x38))
+                            .corner_radius(255)
+                            .min_size(egui::vec2(92.0, 38.0));
+                            if ui.add(close_btn).clicked() {
+                                close_modal = true;
+                            }
+                        });
+                    }
+                    UpdateState::Idle | UpdateState::Checking => {
+                        close_modal = true;
+                    }
+                }
+            });
+
+        // Allow Esc / backdrop click to dismiss unless a download is in progress.
+        let is_downloading = matches!(self.update_state, UpdateState::Downloading { .. });
+        if !is_downloading && modal.should_close() {
+            close_modal = true;
+        }
+
+        if let Some(v) = skip_version {
+            self.settings.updates.ignored_version = Some(v);
+        }
+        if cancel_download {
+            self.cancel_update_download();
+        } else if let Some(info) = start_download {
+            self.start_update_download(info);
+        } else if close_modal {
+            self.update_modal_open = false;
+            if matches!(self.update_state, UpdateState::Error { .. }) {
+                self.update_state = UpdateState::Idle;
+            }
         }
     }
 
@@ -1299,6 +1807,7 @@ impl MochyApp {
                                     log_file: self.log_file.as_ref(),
                                     ytm_status: self.ytm_status.as_ref(),
                                     db_error: self.db_error.as_ref(),
+                                    checking_updates: matches!(self.update_state, crate::updater::UpdateState::Checking),
                                 },
                             );
                         }
@@ -1364,6 +1873,7 @@ impl MochyApp {
                 }
                 SettingsEvent::ClearArtCache => self.clear_art_cache(),
                 SettingsEvent::OpenDir(p) => open_dir(&p),
+                SettingsEvent::CheckUpdates => self.check_updates(true),
             }
         }
     }
@@ -1464,6 +1974,7 @@ impl eframe::App for MochyApp {
         crate::ui::transitions_ui::set_snapshot(self.player.transition_snapshot(&self.settings));
         self.draw(ui);
         self.handle_dialog(&ctx);
+        self.handle_update_modal(&ctx);
         // Song editing (songedit): edit window, then refresh what an edit touched.
         crate::songedit::ui::show(&ctx, &self.svc, &mut self.images);
         let edited = crate::songedit::take_changed();
@@ -1499,6 +2010,11 @@ impl eframe::App for MochyApp {
         // Give the DB worker a moment to flush queued jobs (queue / play record).
         let done = self.svc.db.query(|_| ());
         let _ = self.svc.rt.block_on(async { tokio::time::timeout(Duration::from_secs(2), done).await });
+        if let Some((staging, version)) = self.pending_update.take() {
+            if let Err(e) = crate::updater::spawn_apply_update(&staging, &version) {
+                tracing::error!("failed to launch updater helper: {e}");
+            }
+        }
     }
 }
 
@@ -1513,6 +2029,52 @@ fn initial_accent(s: &AppSettings) -> Color32 {
 
 fn rgb_u32(c: u32) -> Color32 {
     Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)
+}
+
+/// Lightweight Spotify-style markdown renderer for GitHub release notes.
+fn render_release_notes(ui: &mut Ui, notes: &str, accent: Color32) {
+    let dot_color = theme::readable_on_black(accent);
+    let body_color = Color32::from_rgb(0xC8, 0xC8, 0xCE);
+    let mut first_block = true;
+    ui.spacing_mut().item_spacing.y = 7.0;
+
+    for raw_line in notes.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if first_block && line.starts_with("# ") {
+            // Top release title is already shown in the modal header.
+            continue;
+        }
+        if let Some(h) = line.strip_prefix("### ") {
+            if !first_block {
+                ui.add_space(6.0);
+            }
+            ui.label(RichText::new(h.trim()).size(13.5).strong().color(Color32::WHITE));
+        } else if let Some(h) = line.strip_prefix("## ") {
+            if !first_block {
+                ui.add_space(8.0);
+            }
+            ui.label(RichText::new(h.trim()).size(14.5).strong().color(Color32::WHITE));
+        } else if let Some(h) = line.strip_prefix("# ") {
+            if !first_block {
+                ui.add_space(8.0);
+            }
+            ui.label(RichText::new(h.trim()).size(15.5).strong().color(Color32::WHITE));
+        } else if let Some(item) = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")) {
+            let clean = item.replace('`', "");
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                ui.label(RichText::new("•").size(13.5).strong().color(dot_color));
+                ui.add(egui::Label::new(RichText::new(clean).size(13.5).color(body_color)).wrap());
+            });
+        } else {
+            let clean = line.replace('`', "");
+            ui.add(egui::Label::new(RichText::new(clean).size(13.5).color(body_color)).wrap());
+        }
+        first_block = false;
+    }
 }
 
 fn short(s: &str, n: usize) -> String {
