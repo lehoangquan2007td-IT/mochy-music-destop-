@@ -1780,11 +1780,15 @@ impl MochyApp {
                     ui.set_max_width(ui.available_width() - 8.0);
                     match &route {
                         Route::Home => home_retry = pages::home::show(ui, &mut cx, &self.data, &self.browse),
-                        Route::Search => search_ev = pages::search::show(ui, &mut cx, &mut self.search, &self.data.search_history),
+                        Route::Search => {
+                            // Library lists for the offline search (local files first).
+                            let library = [&self.data.local, &self.browse.lib.songs, &self.data.liked];
+                            search_ev = pages::search::show(ui, &mut cx, &mut self.search, &self.data.search_history, &library);
+                        }
                         Route::Library(tab) => lib_ev = pages::library::show(ui, &mut cx, *tab, &self.data, &self.lib, &mut self.browse),
                         Route::LocalPlaylist(id) => {
                             let pl = self.data.playlists.iter().find(|p| p.id == *id);
-                            pages::detail::local_playlist(ui, &mut cx, pl, self.data.playlist_songs.get(id));
+                            pages::detail::local_playlist(ui, &mut cx, pl, self.data.playlist_songs.get(id), &mut self.browse);
                         }
                         Route::Album(id) => detail_ev = pages::detail::album(ui, &mut cx, self.data.albums.get(id), &mut self.detail_arc),
                         Route::Artist(id) => detail_ev = pages::detail::artist(ui, &mut cx, self.data.artists.get(id), &mut self.detail_arc),

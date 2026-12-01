@@ -17,6 +17,8 @@ pub mod stats;
 pub mod mixes;
 // ---- taste (page) ----
 pub mod taste;
+// ---- playlist song order (sort / date added / custom order) ----
+pub mod playlist_sort;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;

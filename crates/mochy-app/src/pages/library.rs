@@ -62,7 +62,7 @@ pub fn show(ui: &mut Ui, cx: &mut Ctx, tab: LibTab, data: &Data, lib: &LibUi, st
         LibTab::Albums => library_views::albums(ui, cx, st),
         LibTab::Artists => library_views::artists(ui, cx, st),
         LibTab::Playlists => library_views::playlists(ui, cx, data, st),
-        LibTab::RecentlyAdded => library_views::recently_added(ui, cx, st),
+        LibTab::RecentlyAdded => library_views::recently_added(ui, cx, data, st),
         LibTab::History => library_views::history(ui, cx, st),
         LibTab::MostPlayed => songs_tab(ui, cx, &data.most_played, tr("Nothing played yet."), false),
         LibTab::Local => {

@@ -187,16 +187,75 @@ pub fn playlist(ui: &mut Ui, cx: &mut Ctx, st: Option<&LoadState<(Playlist, Vec<
     None
 }
 
+/// The playlist's songs in the order the page shows (custom order, date
+/// added, …), cached across frames. Asks for the "date added" order once
+/// per song list when that sort is on.
+fn ordered_playlist(cx: &mut Ctx, st: &mut crate::browse::BrowseState, id: &str, list: &Arc<Vec<Song>>) -> Arc<Vec<Song>> {
+    use crate::pages::playlist_sort::{self, PlaylistSongSort};
+    use std::hash::{Hash, Hasher};
+    let view = st.lib_view.playlist_songs;
+    if view.sort == PlaylistSongSort::Custom {
+        return list.clone();
+    }
+    let mut added = None;
+    if view.sort == PlaylistSongSort::Added {
+        let key = Arc::as_ptr(list) as usize;
+        match st.playlist_added.get(id) {
+            Some((k, order)) if *k == key => added = order.clone(),
+            _ => {
+                st.playlist_added.insert(id.to_string(), (key, None));
+                cx.act(Action::Browse(crate::browse::BrowseAction::LoadPlaylistAdded(id.to_string())));
+            }
+        }
+    }
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (id, Arc::as_ptr(list) as usize, list.len(), view.sort, view.ascending, added.as_ref().map(|a| Arc::as_ptr(a) as usize)).hash(&mut h);
+    let key = h.finish();
+    if let Some((k, cached)) = st.view_cache.get("playlist_songs")
+        && *k == key
+    {
+        return cached.clone();
+    }
+    let out = Arc::new(playlist_sort::sorted(list, added.as_deref().map(|v| v.as_slice()), view));
+    st.view_cache.insert("playlist_songs", (key, out.clone()));
+    out
+}
+
+/// Sort control of a playlist page (same look as the library toolbar).
+fn playlist_sort_bar(ui: &mut Ui, st: &mut crate::browse::BrowseState) {
+    use crate::pages::playlist_sort::PlaylistSongSort;
+    let view = &mut st.lib_view.playlist_songs;
+    ui.horizontal(|ui| {
+        let mut pick = view.sort;
+        egui::ComboBox::from_id_salt("playlist_song_sort").selected_text(format!("{}: {}", tr("Sort"), view.sort.label())).show_ui(ui, |ui| {
+            for s in PlaylistSongSort::ALL {
+                ui.selectable_value(&mut pick, s, s.label());
+            }
+        });
+        if pick != view.sort {
+            view.select(pick);
+        }
+        if view.sort.has_direction() {
+            let txt = if view.ascending { "↓" } else { "↑" };
+            if ui.button(txt).on_hover_text(tr("Reverse order")).clicked() {
+                view.ascending = !view.ascending;
+            }
+        }
+    });
+    ui.add_space(8.0);
+}
+
 /// Local (DB) playlist page.
-pub fn local_playlist(ui: &mut Ui, cx: &mut Ctx, pl: Option<&Playlist>, songs: Option<&Arc<Vec<Song>>>) {
+pub fn local_playlist(ui: &mut Ui, cx: &mut Ctx, pl: Option<&Playlist>, songs: Option<&Arc<Vec<Song>>>, st: &mut crate::browse::BrowseState) {
     let Some(pl) = pl else {
         ui.label(RichText::new(tr("Playlist not found")).color(TEXT_DIM));
         return;
     };
-    let Some(list) = songs else {
+    let Some(stored) = songs else {
         widgets::loading(ui, tr("Loading playlist…"));
         return;
     };
+    let list = &ordered_playlist(cx, st, &pl.id, stored);
     let mut sub = i18n::songs_count(list.len());
     let d = total_duration(list);
     if !d.is_empty() {
@@ -234,7 +293,10 @@ pub fn local_playlist(ui: &mut Ui, cx: &mut Ctx, pl: Option<&Playlist>, songs: O
         ui.label(RichText::new(tr("This playlist is empty. Add songs from their ⋯ menu.")).color(TEXT_DIM));
         return;
     }
-    widgets::song_list(ui, cx, list, RowOpts { show_album: true, playlist_ctx: Some(&pl.id), ..Default::default() });
+    playlist_sort_bar(ui, st);
+    // Moving songs edits the custom order, so only while it's the one shown.
+    let reorder = cover_editable && st.lib_view.playlist_songs.reorderable() && list.len() > 1;
+    widgets::song_list(ui, cx, list, RowOpts { show_album: true, playlist_ctx: Some(&pl.id), reorder, ..Default::default() });
 }
 
 /// Reuse an `Arc<Vec<Song>>` across frames for the same page id.

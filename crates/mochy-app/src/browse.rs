@@ -77,6 +77,11 @@ pub enum BrowseAction {
     RemoveHistoryEvent(i64),
     RemoveSongHistory(String),
     ClearHistory,
+    // ---- playlist song order ----
+    /// Read a local playlist's "date added" order (for that sort).
+    LoadPlaylistAdded(String),
+    /// Move a song of a local playlist's custom order.
+    MovePlaylistSong { playlist_id: String, from: usize, to: usize },
 }
 
 /// Side effects for `app.rs` to run.
@@ -217,6 +222,8 @@ pub struct LibView {
     pub playlist_desc: bool,
     pub saved_only: bool,
     pub list_layout: bool,
+    /// Song order of the user's playlists (`pages/playlist_sort.rs`).
+    pub playlist_songs: crate::pages::playlist_sort::PlaylistSongView,
 }
 
 /// Listening stats of one period.
@@ -274,6 +281,8 @@ pub enum BrowseMsg {
     LocalSongs { key: String, songs: Vec<Song> },
     Stats { key: (StatsPeriod, u32), result: Result<Box<StatsData>, String> },
     Collection { op: CollectionOp, result: Result<Vec<Song>, String> },
+    /// A playlist's song ids, oldest-added first.
+    PlaylistAdded { id: String, ids: Vec<String> },
 }
 
 #[derive(Default)]
@@ -291,6 +300,9 @@ pub struct BrowseState {
     pub stats: StatsUi,
     /// Filtered/sorted song lists of the library views, keyed by view.
     pub view_cache: HashMap<&'static str, (u64, Arc<Vec<Song>>)>,
+    /// "Date added" order of local playlists: (address of the song list it
+    /// was read for, ids oldest first — `None` while loading).
+    pub playlist_added: HashMap<String, (usize, Option<Arc<Vec<String>>>)>,
 }
 
 // ---------------------------------------------------------------------------
@@ -711,6 +723,23 @@ impl BrowseState {
                 self.db_then_refresh(svc, "clear_history", |db| db.clear_history());
                 return vec![Effect::Toast(tr("History cleared").into())];
             }
+            // ---- playlist song order ----
+            BrowseAction::LoadPlaylistAdded(id) => {
+                let bus = svc.bus.clone();
+                svc.db.run(move |db| {
+                    let ids = crate::db::log_err("playlist_added_order", db.playlist_added_order(&id)).unwrap_or_default();
+                    bus.send(AppMsg::Browse(BrowseMsg::PlaylistAdded { id, ids }));
+                });
+            }
+            BrowseAction::MovePlaylistSong { playlist_id, from, to } => {
+                let bus = svc.bus.clone();
+                svc.db.run(move |db| {
+                    crate::db::log_err("move_playlist_song", db.move_playlist_song(&playlist_id, from, to));
+                    if let Some(s) = crate::db::log_err("playlist_songs", db.playlist_songs(&playlist_id)) {
+                        bus.send(AppMsg::Library(crate::services::LibraryMsg::PlaylistSongs { id: playlist_id, songs: s }));
+                    }
+                });
+            }
         }
         Vec::new()
     }
@@ -898,6 +927,11 @@ impl BrowseState {
                     Ok(songs) => finish_collection(op, songs),
                     Err(e) => vec![Effect::Toast(format!("{}: {e}", tr("Couldn't load songs")))],
                 };
+            }
+            BrowseMsg::PlaylistAdded { id, ids } => {
+                if let Some(slot) = self.playlist_added.get_mut(&id) {
+                    slot.1 = Some(Arc::new(ids));
+                }
             }
         }
         Vec::new()
