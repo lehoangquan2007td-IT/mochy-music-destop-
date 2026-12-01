@@ -274,9 +274,9 @@ impl SpaceReverb {
         self.mod_samples = s.mod_depth.clamp(0.0, 1.0) * 0.0015 * rate as f32;
         // only the coefficients change, so the filters keep their memory
         let (z_lc, z_hc) = ((self.low_cut_l.z1, self.low_cut_l.z2, self.low_cut_r.z1, self.low_cut_r.z2), (self.high_cut_l.z1, self.high_cut_l.z2, self.high_cut_r.z1, self.high_cut_r.z2));
-        self.low_cut_l.set(FilterShape::HighPass, rate, s.low_cut_hz, 0.7071, 0.0);
+        self.low_cut_l.set(FilterShape::HighPass, rate, s.low_cut_hz, crate::mixer::dsp::BUTTERWORTH_Q, 0.0);
         self.low_cut_r = self.low_cut_l;
-        self.high_cut_l.set(FilterShape::LowPass, rate, s.high_cut_hz, 0.7071, 0.0);
+        self.high_cut_l.set(FilterShape::LowPass, rate, s.high_cut_hz, crate::mixer::dsp::BUTTERWORTH_Q, 0.0);
         self.high_cut_r = self.high_cut_l;
         (self.low_cut_l.z1, self.low_cut_l.z2, self.low_cut_r.z1, self.low_cut_r.z2) = z_lc;
         (self.high_cut_l.z1, self.high_cut_l.z2, self.high_cut_r.z1, self.high_cut_r.z2) = z_hc;

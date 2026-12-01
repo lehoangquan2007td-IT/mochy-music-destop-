@@ -429,7 +429,7 @@ mod tests {
             let st = &mut self.st;
             let last = &mut self.last;
             let mut out = self.ctx.run_ui(input, |ui| {
-                egui::CentralPanel::default().show_inside(ui, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
                     let (ev, _) = search_header(ui, Color32::WHITE, st, &[]);
                     if let Some(e) = ev {
                         last.push(e);

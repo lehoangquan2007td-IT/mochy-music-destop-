@@ -17,7 +17,6 @@ pub enum AppMsg {
     Engine(mochy_audio::Event),
     /// Result of initialising the YTM client (first network contact).
     YtmReady(Result<(), String>),
-    Home(Result<Vec<Shelf>, String>),
     Suggestions { query: String, items: Vec<String> },
     Search { query: String, result: Result<SearchResults, String> },
     Album { id: String, result: Result<(Album, Vec<Song>), String> },

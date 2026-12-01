@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use egui::text::{LayoutJob, TextWrapping};
 use egui::{Align2, Color32, CornerRadius, FontId, Galley, Pos2, Rect, Response, Sense, Stroke, TextureHandle, Ui, Vec2, pos2, vec2};
-use mochy_core::models::{Album, Artist, Playlist, Shelf, ShelfItem, Song};
+use mochy_core::models::{Album, Artist, Playlist, Song};
 
 use crate::actions::{Action, Ctx};
 use crate::images::{ImageSrc, THUMB_PX};
@@ -609,52 +609,3 @@ pub fn song_card(ui: &mut Ui, cx: &mut Ctx, list: &Arc<Vec<Song>>, idx: usize, a
     });
 }
 
-/// Horizontal scrolling row of cards for a YTM shelf.
-pub fn shelf_row(ui: &mut Ui, cx: &mut Ctx, shelf: &Shelf, salt: impl std::hash::Hash + std::fmt::Debug) {
-    let songs: Arc<Vec<Song>> = Arc::new(
-        shelf
-            .items
-            .iter()
-            .filter_map(|i| match i {
-                ShelfItem::Song(s) => Some(s.clone()),
-                _ => None,
-            })
-            .collect(),
-    );
-    section_title(ui, &shelf.title);
-    egui::ScrollArea::horizontal().id_salt(("shelf", salt)).show(ui, |ui| {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 16.0;
-            let mut si = 0;
-            for item in &shelf.items {
-                match item {
-                    ShelfItem::Song(_) => {
-                        song_card(ui, cx, &songs, si, false);
-                        si += 1;
-                    }
-                    ShelfItem::Album(a) => album_card(ui, cx, a),
-                    ShelfItem::Artist(a) => artist_card(ui, cx, a),
-                    ShelfItem::Playlist(p) => playlist_card(ui, cx, p),
-                }
-            }
-        });
-    });
-    ui.add_space(12.0);
-}
-
-/// Horizontal row of song cards (Recently played, Related…).
-pub fn song_card_row(ui: &mut Ui, cx: &mut Ctx, title: &str, songs: &Arc<Vec<Song>>, salt: &str, as_list: bool) {
-    if songs.is_empty() {
-        return;
-    }
-    section_title(ui, title);
-    egui::ScrollArea::horizontal().id_salt(("songrow", salt)).show(ui, |ui| {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 16.0;
-            for i in 0..songs.len() {
-                song_card(ui, cx, songs, i, as_list);
-            }
-        });
-    });
-    ui.add_space(12.0);
-}

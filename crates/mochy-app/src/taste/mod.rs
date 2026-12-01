@@ -14,7 +14,6 @@ mod engine;
 pub mod mixes;
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 
 use mochy_core::models::Song;
@@ -164,23 +163,16 @@ pub fn rerank(profile: &TasteProfile, radio: Vec<Song>) -> Vec<Song> {
 }
 
 static CURRENT: RwLock<Option<Arc<TasteProfile>>> = RwLock::new(None);
-static VERSION: AtomicU64 = AtomicU64::new(0);
 
 /// The latest published profile, if one was computed yet.
 pub fn current() -> Option<Arc<TasteProfile>> {
     CURRENT.read().ok().and_then(|g| g.clone())
 }
 
-/// Bumped on every publish; compare to notice a new profile.
-pub fn version() -> u64 {
-    VERSION.load(Ordering::Acquire)
-}
-
 pub fn publish(p: TasteProfile) {
     if let Ok(mut g) = CURRENT.write() {
         *g = Some(Arc::new(p));
     }
-    VERSION.fetch_add(1, Ordering::AcqRel);
 }
 
 /// Recompute on the DB thread and publish. `excluded_playlists`: local

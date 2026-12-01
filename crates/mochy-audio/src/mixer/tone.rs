@@ -248,13 +248,13 @@ impl Plugin for Eq {
             v[13].abs() > 0.01,
             v[14] < 21900.0,
         ];
-        self.configure(0, FilterShape::HighPass, v[0], 0.7071, 0.0);
-        self.configure(1, FilterShape::LowShelf, v[1], 0.7071, v[2]);
+        self.configure(0, FilterShape::HighPass, v[0], crate::mixer::dsp::BUTTERWORTH_Q, 0.0);
+        self.configure(1, FilterShape::LowShelf, v[1], crate::mixer::dsp::BUTTERWORTH_Q, v[2]);
         self.configure(2, FilterShape::Peak, v[3], v[5], v[4]);
         self.configure(3, FilterShape::Peak, v[6], v[8], v[7]);
         self.configure(4, FilterShape::Peak, v[9], v[11], v[10]);
-        self.configure(5, FilterShape::HighShelf, v[12], 0.7071, v[13]);
-        self.configure(6, FilterShape::LowPass, v[14], 0.7071, 0.0);
+        self.configure(5, FilterShape::HighShelf, v[12], crate::mixer::dsp::BUTTERWORTH_Q, v[13]);
+        self.configure(6, FilterShape::LowPass, v[14], crate::mixer::dsp::BUTTERWORTH_Q, 0.0);
         self.out.set(db_to_gain(v[15]));
     }
     fn process(&mut self, l: &mut [f32], r: &mut [f32]) {

@@ -44,6 +44,18 @@ fn main() {
         std::process::exit(code);
     }
 
+    // Debug builds: `--update-modal-demo <dir>` renders the update sheet's
+    // states to PNGs (no settings, database or network touched).
+    #[cfg(debug_assertions)]
+    {
+        let args: Vec<String> = std::env::args().collect();
+        if let Some(i) = args.iter().position(|a| a == "--update-modal-demo") {
+            let dir = args.get(i + 1).map(std::path::PathBuf::from).unwrap_or_else(|| "update-modal-shots".into());
+            ui::update_modal::demo::run(dir, app::ICON_PNG);
+            return;
+        }
+    }
+
     // Single instance for the GUI (before logging, so a second launch doesn't
     // touch the running app's log): it asks the running app to show itself.
     let gui = !std::env::args().any(|a| a == "--smoke") && std::env::var_os("MOCHY_SHOTS").is_none();

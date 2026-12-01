@@ -82,10 +82,10 @@ pub fn render_tail(kind: &str, values: &[f32], rate: u32, seconds: f32, points: 
     }
     let (mut low, mut mid_high, mut mid_low, mut high) = (Biquad::default(), Biquad::default(), Biquad::default(), Biquad::default());
     let rate_f = rate as f64;
-    low.set(FilterShape::LowPass, rate_f, 250.0, 0.7071, 0.0);
-    mid_high.set(FilterShape::HighPass, rate_f, 250.0, 0.7071, 0.0);
-    mid_low.set(FilterShape::LowPass, rate_f, 4000.0, 0.7071, 0.0);
-    high.set(FilterShape::HighPass, rate_f, 4000.0, 0.7071, 0.0);
+    low.set(FilterShape::LowPass, rate_f, 250.0, crate::mixer::dsp::BUTTERWORTH_Q, 0.0);
+    mid_high.set(FilterShape::HighPass, rate_f, 250.0, crate::mixer::dsp::BUTTERWORTH_Q, 0.0);
+    mid_low.set(FilterShape::LowPass, rate_f, 4000.0, crate::mixer::dsp::BUTTERWORTH_Q, 0.0);
+    high.set(FilterShape::HighPass, rate_f, 4000.0, crate::mixer::dsp::BUTTERWORTH_Q, 0.0);
     for i in 0..total {
         let mut x = (left[i] + right[i]) * 0.5;
         if !x.is_finite() {

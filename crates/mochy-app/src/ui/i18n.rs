@@ -279,7 +279,7 @@ static VI: LazyLock<HashMap<&'static str, &'static str>> = LazyLock::new(|| {
         ("Updating only replaces the app executable; your login session and Audio Lab settings are preserved.",
          "Quá trình cập nhật chỉ thay thế tệp thực thi; tài khoản đăng nhập và cấu hình Audio Lab được giữ nguyên."),
         ("New update available", "Có bản cập nhật mới"),
-        ("What's new in this update", "Nội dung trong bản cập nhật mới"),
+        ("What's New", "Có gì mới"),
         ("No release notes provided.", "Không có ghi chú phát hành."),
         ("Update & Restart", "Cập nhật và khởi động lại"),
         ("Later", "Để sau"),
@@ -288,7 +288,6 @@ static VI: LazyLock<HashMap<&'static str, &'static str>> = LazyLock::new(|| {
         ("Downloading update…", "Đang tải bản cập nhật…"),
         ("You are on the latest version", "Bạn đang sử dụng phiên bản mới nhất"),
         ("Update failed", "Cập nhật thất bại"),
-        ("Retry", "Thử lại"),
         ("Close", "Đóng"),
         // ---- downloads / song edit ---------------------------------------------
         ("Downloaded", "Đã tải xuống"),
@@ -376,7 +375,6 @@ static VI: LazyLock<HashMap<&'static str, &'static str>> = LazyLock::new(|| {
         ("Right", "Phải"),
         ("Font weight", "Độ đậm chữ"),
         ("Regular", "Thường"),
-        ("Medium", "Vừa"),
         ("Semibold", "Hơi đậm"),
         ("Bold", "Đậm"),
         ("Line spacing", "Giãn dòng"),
@@ -631,7 +629,6 @@ static VI: LazyLock<HashMap<&'static str, &'static str>> = LazyLock::new(|| {
         ("Spatial depth", "Độ sâu không gian"),
         ("Room reverb", "Vang phòng"),
         ("Small", "Nhỏ"),
-        ("Medium", "Vừa"),
         ("Large", "Lớn"),
         ("Liveprog", "Liveprog"),
         ("Run a JamesDSP EEL2 script on the music", "Chạy một script EEL2 của JamesDSP trên nhạc"),
@@ -640,7 +637,6 @@ static VI: LazyLock<HashMap<&'static str, &'static str>> = LazyLock::new(|| {
         ("Check", "Kiểm tra"),
         ("Apply", "Áp dụng"),
         ("Unsaved", "Chưa lưu"),
-        ("Saved", "Đã lưu"),
         ("Script name", "Tên script"),
         ("No knobs", "Không có núm chỉnh"),
         ("1 knob", "1 núm chỉnh"),
@@ -781,7 +777,6 @@ static VI: LazyLock<HashMap<&'static str, &'static str>> = LazyLock::new(|| {
         ("Ambient", "Ambient"),
         ("Dark gradient", "Chuyển màu tối"),
         ("Solid", "Màu đơn"),
-        ("Cover", "Ảnh bìa"),
         ("Rounded", "Bo góc"),
         ("Square", "Vuông"),
         ("Disc", "Đĩa"),
@@ -814,7 +809,6 @@ static VI: LazyLock<HashMap<&'static str, &'static str>> = LazyLock::new(|| {
         ("Glass effects (frosted cover backgrounds)", "Hiệu ứng kính (nền ảnh bìa mờ)"),
         ("Turn glass off on slow GPUs: the player backgrounds are drawn flat.", "Tắt hiệu ứng kính trên GPU yếu: nền trình phát sẽ được vẽ phẳng."),
         ("Accent", "Màu nhấn"),
-        ("From artwork", "Theo ảnh bìa"),
         // ---- Audio Lab mixer + FX engine (Android cpp/fx) ----
         ("Master", "Tổng"),
         ("Bus {n}", "Kênh {n}"),
@@ -834,8 +828,6 @@ static VI: LazyLock<HashMap<&'static str, &'static str>> = LazyLock::new(|| {
         ("FX", "HU"),
         ("M", "T"),
         ("S", "Đ"),
-        ("Mute", "Tắt tiếng"),
-        ("Solo", "Nghe riêng"),
         ("Takes the song", "Nhận bài hát"),
         ("Add bus", "Thêm kênh"),
         ("Momentary", "Tức thời"),
@@ -896,7 +888,6 @@ static VI: LazyLock<HashMap<&'static str, &'static str>> = LazyLock::new(|| {
         ("Treble decay", "Tắt dần bổng"),
         ("Bass split", "Điểm tách trầm"),
         ("Treble split", "Điểm tách bổng"),
-        ("Size", "Kích thước"),
         ("Diffusion", "Khuếch tán"),
         ("Early", "Phản xạ sớm"),
         ("Drift rate", "Tốc độ trôi"),
@@ -979,7 +970,6 @@ static VI: LazyLock<HashMap<&'static str, &'static str>> = LazyLock::new(|| {
         ("Chamber", "Phòng vang"),
         ("Concert hall", "Phòng hòa nhạc"),
         ("Vocal plate", "Tấm vang giọng hát"),
-        ("Ambience", "Không khí"),
         ("Infinite", "Vô tận"),
         ("Default", "Mặc định"),
         ("Small hall 1", "Hội trường nhỏ 1"),
@@ -1073,7 +1063,6 @@ static VI: LazyLock<HashMap<&'static str, &'static str>> = LazyLock::new(|| {
         ("Find", "Tìm"),
         ("Nothing found on YouTube Music.", "Không tìm thấy gì trên YouTube Music."),
         ("Use", "Dùng"),
-        ("Close", "Đóng"),
         ("Done", "Xong"),
         ("Spotify only shares a playlist's first 100 songs by link. Use the account import to check the rest.", "Spotify chỉ chia sẻ 100 bài đầu qua liên kết. Hãy nhập từ tài khoản để kiểm tra phần còn lại."),
         ("The scrobbling service signed you out. Sign in again in Settings.", "Dịch vụ scrobble đã đăng xuất bạn. Hãy đăng nhập lại trong Cài đặt."),
@@ -1082,7 +1071,6 @@ static VI: LazyLock<HashMap<&'static str, &'static str>> = LazyLock::new(|| {
         ("Import & sync", "Nhập & đồng bộ"),
         ("Bring playlists and liked songs over from Spotify, Apple Music, Tidal, Deezer, YouTube Music or a CSV file. Songs are matched on YouTube Music and saved as local playlists.", "Chuyển danh sách phát và bài đã thích từ Spotify, Apple Music, Tidal, Deezer, YouTube Music hoặc tệp CSV. Bài hát được tìm trên YouTube Music và lưu thành danh sách phát trên máy."),
         ("Import playlists…", "Nhập danh sách phát…"),
-        ("Off", "Tắt"),
         ("Connected — nothing playing", "Đã kết nối — không phát gì"),
         ("Connecting to Discord…", "Đang kết nối với Discord…"),
         ("Showing on your profile", "Đang hiển thị trên hồ sơ của bạn"),
@@ -1158,7 +1146,6 @@ static VI: LazyLock<HashMap<&'static str, &'static str>> = LazyLock::new(|| {
         ("Transitions", "Chuyển bài"),
         ("Music transitions", "Chuyển tiếp giữa các bài"),
         ("Off (I hate having fun)", "Tắt (tôi ghét vui vẻ)"),
-        ("Auto Crossfade", "Crossfade tự động"),
         ("Manual Crossfade", "Crossfade thủ công"),
         ("CrossMix", "CrossMix"),
         ("Each song ends before the next one starts (gapless)", "Mỗi bài kết thúc rồi bài sau mới bắt đầu (liền mạch, không khoảng lặng)"),
@@ -1180,8 +1167,6 @@ static VI: LazyLock<HashMap<&'static str, &'static str>> = LazyLock::new(|| {
         ("Start the sleep timer from the moon button in Now Playing.", "Bật hẹn giờ ngủ bằng nút mặt trăng trong màn hình Đang phát."),
         ("How long the two songs play together. Long blends need two songs that lock on the beat.", "Thời gian hai bài phát cùng nhau. Chuyển dài cần hai bài khớp nhịp với nhau."),
         ("Tempo match", "Khớp nhịp độ"),
-        ("Off", "Tắt"),
-        ("Gentle", "Nhẹ"),
         ("Full", "Đầy đủ"),
         ("How far the slower song may be sped up so its beat lands on the other's. Off only locks songs already at one tempo.", "Bài chậm hơn được tăng tốc tối đa bao nhiêu để khớp phách với bài kia. Tắt: chỉ khớp những bài đã cùng nhịp độ."),
         ("Transition", "Kiểu chuyển"),
@@ -1203,8 +1188,6 @@ static VI: LazyLock<HashMap<&'static str, &'static str>> = LazyLock::new(|| {
         ("End after this song", "Dừng sau bài này"),
         ("Cancel timer", "Hủy hẹn giờ"),
         ("Speed & pitch for this song", "Tốc độ & cao độ cho bài này"),
-        ("Speed", "Tốc độ"),
-        ("Pitch", "Cao độ"),
         ("Saved for this song and applied whenever it plays.", "Được lưu cho bài này và áp dụng mỗi khi phát."),
         ("Use Audio Lab settings", "Dùng cài đặt Audio Lab"),
         // ---- library/explore/stats ----
@@ -1266,25 +1249,6 @@ static VI: LazyLock<HashMap<&'static str, &'static str>> = LazyLock::new(|| {
         ("Yesterday", "Hôm qua"),
         ("This week", "Tuần này"),
         ("Last week", "Tuần trước"),
-        ("January", "Tháng 1"),
-        ("February", "Tháng 2"),
-        ("March", "Tháng 3"),
-        ("April", "Tháng 4"),
-        ("May", "Tháng 5"),
-        ("June", "Tháng 6"),
-        ("July", "Tháng 7"),
-        ("August", "Tháng 8"),
-        ("September", "Tháng 9"),
-        ("October", "Tháng 10"),
-        ("November", "Tháng 11"),
-        ("December", "Tháng 12"),
-        ("Monday", "Thứ Hai"),
-        ("Tuesday", "Thứ Ba"),
-        ("Wednesday", "Thứ Tư"),
-        ("Thursday", "Thứ Năm"),
-        ("Friday", "Thứ Sáu"),
-        ("Saturday", "Thứ Bảy"),
-        ("Sunday", "Chủ Nhật"),
         ("Mon", "T2"),
         ("Tue", "T3"),
         ("Wed", "T4"),
@@ -1294,7 +1258,6 @@ static VI: LazyLock<HashMap<&'static str, &'static str>> = LazyLock::new(|| {
         ("Sun", "CN"),
         ("Week", "Tuần"),
         ("Month", "Tháng"),
-        ("Year", "Năm"),
         ("All time", "Mọi lúc"),
         ("Previous", "Trước"),
         ("Next", "Tiếp"),
@@ -1344,7 +1307,6 @@ static VI: LazyLock<HashMap<&'static str, &'static str>> = LazyLock::new(|| {
         ("END OF LINE", "HẾT"),
         ("There you go", "Thế đấy!"),
         ("Click to continue", "Bấm để tiếp tục"),
-        ("Close", "Đóng"),
         ("Earlier", "Trước đó"),
         // ---- run in background (tray) ----
         ("Run in background", "Chạy ngầm"),
@@ -1359,7 +1321,6 @@ static VI: LazyLock<HashMap<&'static str, &'static str>> = LazyLock::new(|| {
         ("Syncing…", "Đang đồng bộ…"),
         ("Sync now", "Đồng bộ ngay"),
         ("Use another account", "Dùng tài khoản khác"),
-        ("Sign out", "Đăng xuất"),
         ("Show mixes from the youtube.com home page on Home", "Hiện các Mix từ trang chủ youtube.com ở Trang chủ"),
         ("Also show music videos from youtube.com (guessed from the channel, may include non-music)", "Hiện cả video nhạc lẻ từ youtube.com (đoán theo kênh, đôi khi lọt video không phải nhạc)"),
         ("Show my YouTube history on Home", "Hiện lịch sử nghe YouTube ở Trang chủ"),
@@ -1386,7 +1347,6 @@ static VI: LazyLock<HashMap<&'static str, &'static str>> = LazyLock::new(|| {
         ("Some lists could not be read:", "Không đọc được một số danh sách:"),
         ("Sync failed:", "Đồng bộ thất bại:"),
         ("Could not save the session:", "Không lưu được phiên đăng nhập:"),
-        ("Signed in as", "Đã đăng nhập:"),
         ("YouTube did not accept the session:", "YouTube không chấp nhận phiên đăng nhập:"),
         ("Mixes from YouTube", "Mix từ YouTube"),
         ("Music videos from YouTube", "Video nhạc từ YouTube"),
@@ -1766,5 +1726,25 @@ mod tests {
         set_lang(Language::En);
         assert_eq!(volume_tip(50), "Volume 50% (Ctrl+↑/↓)");
         assert_eq!(duration_label(75), "1 h 15 min");
+    }
+
+    /// `HashMap::from` silently keeps the last of two equal keys, so a key
+    /// added twice (e.g. by two merged branches) would override a translation
+    /// without anyone noticing.
+    #[test]
+    fn vi_table_has_no_duplicate_keys() {
+        let src = include_str!("i18n.rs");
+        let body = &src[src.find("static VI").expect("VI table")..];
+        let mut seen = std::collections::HashSet::new();
+        let mut dups = Vec::new();
+        for line in body.lines() {
+            let Some(rest) = line.trim_start().strip_prefix("(\"") else { continue };
+            let Some(end) = rest.find("\",") else { continue };
+            if !seen.insert(&rest[..end]) {
+                dups.push(&rest[..end]);
+            }
+        }
+        assert!(seen.len() > 1000, "VI table not found ({} keys)", seen.len());
+        assert!(dups.is_empty(), "duplicate i18n keys: {dups:?}");
     }
 }

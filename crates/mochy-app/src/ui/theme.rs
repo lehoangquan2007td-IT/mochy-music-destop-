@@ -30,10 +30,6 @@ pub const BLACK: Color32 = Color32::from_rgb(0x00, 0x00, 0x00);
 pub const NEAR_BLACK: Color32 = Color32::from_rgb(0x0A, 0x0A, 0x0A);
 /// Material `primary`.
 pub const PRIMARY: Color32 = Color32::from_rgb(0xE0, 0xE0, 0xE0);
-/// Material `secondary`.
-pub const SECONDARY: Color32 = Color32::from_rgb(0xB0, 0xB0, 0xB0);
-/// Material `primaryContainer`.
-pub const PRIMARY_CONTAINER: Color32 = Color32::from_rgb(0x33, 0x33, 0x33);
 /// Material `secondaryContainer`.
 pub const SECONDARY_CONTAINER: Color32 = Color32::from_rgb(0x2C, 0x2C, 0x2C);
 /// Material `surfaceVariant`.
@@ -44,10 +40,6 @@ pub const PILL_TRACK: Color32 = Color32::from_rgb(0x16, 0x16, 0x18);
 pub const PILL_CHIP: Color32 = Color32::from_rgb(0x23, 0x23, 0x26);
 /// Library tab pills: selected chip.
 pub const PILL_SELECTED: Color32 = Color32::from_rgb(0x3D, 0x3D, 0x41);
-/// Settings search bubble.
-pub const BUBBLE: Color32 = Color32::from_rgb(0x1C, 0x1C, 0x1E);
-/// Settings search bubble (selected).
-pub const BUBBLE_SELECTED: Color32 = Color32::from_rgb(0x3A, 0x3A, 0x3E);
 /// Card background (Android `LabColors.Card`).
 pub const CARD: Color32 = Color32::from_rgb(0x1C, 0x1C, 0x1E);
 /// Inset "stage" (graphs) background (Android `LabColors.Stage`).

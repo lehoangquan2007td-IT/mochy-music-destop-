@@ -41,7 +41,7 @@ const ECHO_LEVEL: f32 = 0.7;
 const SEND_LEVEL: f32 = 0.35;
 const TAIL_LEVEL: f32 = 0.55;
 const KNEE: f32 = 0.9;
-const ONE_SIDE_TRIM: f32 = 0.7071;
+const ONE_SIDE_TRIM: f32 = std::f32::consts::FRAC_1_SQRT_2;
 
 #[derive(Clone, Copy, Default)]
 struct Echo {

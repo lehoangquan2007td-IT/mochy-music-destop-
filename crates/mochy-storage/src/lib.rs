@@ -74,12 +74,24 @@ const SEARCH_HISTORY_MAX: i64 = 100;
 
 /// Root data dir (created by [`ensure_dirs`]).
 pub fn data_dir() -> PathBuf {
+    if let Some(dir) = dev_data_dir() {
+        return dir;
+    }
     let base = dirs::data_local_dir().expect("no local data dir");
     base.join("MochyMusic")
 }
 
+/// Debug builds only: `MOCHY_DATA_DIR=<dir>` runs against a separate data
+/// folder (cache in `<dir>/cache`), so previews never touch the real data.
+fn dev_data_dir() -> Option<PathBuf> {
+    if cfg!(debug_assertions) { std::env::var_os("MOCHY_DATA_DIR").map(PathBuf::from) } else { None }
+}
+
 /// Cache dir (album art LRU lives here).
 pub fn cache_dir() -> PathBuf {
+    if let Some(dir) = dev_data_dir() {
+        return dir.join("cache");
+    }
     let base = dirs::cache_dir().expect("no cache dir");
     base.join("MochyMusic")
 }

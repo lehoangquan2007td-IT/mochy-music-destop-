@@ -13,3 +13,5 @@ pub mod fonts;
 pub mod fonts_ui;
 pub mod onboarding;
 pub mod settings_search;
+// ---- update notification sheet ----
+pub mod update_modal;

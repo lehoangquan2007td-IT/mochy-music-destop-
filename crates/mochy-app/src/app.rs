@@ -30,7 +30,7 @@ use crate::ui::lyrics_view::{LyricsState, LyricsView};
 use crate::ui::theme;
 use crate::widgets::{self, icons, icons::Icon};
 
-const ICON_PNG: &[u8] = include_bytes!("../assets/icon/icon.png");
+pub(crate) const ICON_PNG: &[u8] = include_bytes!("../assets/icon/icon.png");
 const SETTINGS_DEBOUNCE: Duration = Duration::from_millis(400);
 const TOAST_SECS: f32 = 4.0;
 
@@ -321,29 +321,11 @@ impl MochyApp {
         #[cfg(not(debug_assertions))]
         let preview = false;
         if preview {
-            app.update_state = crate::updater::UpdateState::Available(crate::updater::ReleaseInfo {
-                version: "0.1.9".into(),
-                tag: "v0.1.9".into(),
-                title: "Mochy Music Desktop v0.1.9".into(),
-                notes: "\
-# Mochy Music Desktop v0.1.9\n\n\
-## Tính năng mới\n\
-- Tự động kiểm tra và cập nhật phiên bản mới trực tiếp từ GitHub Releases.\n\
-- Giữ nguyên 100% tài khoản YouTube Music đã đăng nhập (yt_session.bin) và toàn bộ cấu hình Audio Lab (EQ, AutoEq, Loudness, ReplayGain).\n\
-- Bổ sung giao diện Now Playing với nhiều phong cách mới (Flagship, Classic, Turntable, Bedside).\n\
-- Hỗ trợ chạy nền dưới khay hệ thống (System Tray) và khởi động đơn phiên bản.\n\n\
-## Cải thiện & Sửa lỗi\n\
-- Sửa triệt để lỗi lời bài hát chạy trước nhạc.\n\
-- Tối ưu tốc độ tải ảnh bìa độ phân giải cao (maxres) và cắt dải đen tự động.\n\
-- Cải thiện độ mượt cuộn trang Explore, Moods & Genres, và Library.\n\
-- Nâng cấp ổn định kết nối InnerTube và fallback stream.\n\n\
-## Gói tải về\n\
-- File: mochy-music-desktop-v0.1.9-windows-x64.zip (~14.5 MB)".into(),
-                download_url: "https://github.com/lehoangquan2007td-IT/mochy-music-destop-/releases".into(),
-                asset_name: "mochy-music-desktop-v0.1.9-windows-x64.zip".into(),
-                size_bytes: 15_204_352,
-                sha256: None,
-            });
+            // Same sample release as `--update-modal-demo` (empty URL = simulated download).
+            #[cfg(debug_assertions)]
+            {
+                app.update_state = crate::updater::UpdateState::Available(crate::ui::update_modal::demo::sample());
+            }
             app.update_modal_open = true;
         } else if app.settings.updates.auto_check && app.shots.is_none() && !app.update_modal_open {
             app.check_updates(false);
@@ -516,12 +498,6 @@ impl MochyApp {
                     self.load_home();
                 }
                 self.ytm_status = Some(r);
-            }
-            AppMsg::Home(r) => {
-                if let Ok(h) = &r {
-                    tracing::info!(shelves = h.len(), "home loaded");
-                }
-                self.data.home = Some(LoadState::from_result(r));
             }
             AppMsg::Suggestions { query, items } => {
                 if query == self.search.query.trim() {
@@ -996,6 +972,25 @@ impl MochyApp {
             total: (info.size_bytes > 0).then_some(info.size_bytes),
         };
         let bus = self.svc.bus.clone();
+        // Debug preview (`--preview-update`): the sample release has no URL, so
+        // only animate the progress and end with a notice — nothing is installed.
+        #[cfg(debug_assertions)]
+        if info.download_url.is_empty() {
+            self.svc.spawn(async move {
+                use crate::updater::UpdateMsg;
+                let total = info.size_bytes.max(1);
+                for i in 0..=60u64 {
+                    if cancel.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    bus.send(AppMsg::Update(UpdateMsg::Progress { id, downloaded: total * i / 60, total: Some(total) }));
+                    tokio::time::sleep(Duration::from_millis(80)).await;
+                }
+                let message = "Preview only: no real update was downloaded or installed.".to_string();
+                bus.send(AppMsg::Update(UpdateMsg::Error { id, message }));
+            });
+            return;
+        }
         self.svc.spawn(async move {
             crate::updater::download_and_prepare(bus, info, id, cancel).await;
         });
@@ -1073,344 +1068,26 @@ impl MochyApp {
     }
 
     fn handle_update_modal(&mut self, ctx: &egui::Context) {
-        use crate::updater::UpdateState;
+        use crate::ui::update_modal::{self, ModalAction};
         if !self.update_modal_open {
             return;
         }
-        let mut start_download: Option<crate::updater::ReleaseInfo> = None;
-        let mut close_modal = false;
-        let mut skip_version: Option<String> = None;
-        let mut cancel_download = false;
-
-        // Spotify / Linear dark-mode tonal elevation stack:
-        // App canvas (#121212) < Elevated Modal (#222226) > Inset Changelog (#161619)
-        let modal_bg = Color32::from_rgb(0x22, 0x22, 0x26);
-        let inset_bg = Color32::from_rgb(0x16, 0x16, 0x19);
-        let border_subtle = Color32::from_rgb(0x34, 0x34, 0x3A);
-        let text_primary = Color32::WHITE;
-        let text_secondary = Color32::from_rgb(0xB3, 0xB3, 0xB3);
-        let text_muted = Color32::from_rgb(0x8E, 0x8E, 0x96);
-
-        let modal_frame = egui::Frame::new()
-            .fill(modal_bg)
-            .stroke(egui::Stroke::new(1.0, border_subtle))
-            .corner_radius(16)
-            .inner_margin(egui::Margin::symmetric(28, 24))
-            .shadow(egui::epaint::Shadow {
-                offset: [0, 16],
-                blur: 32,
-                spread: 0,
-                color: Color32::from_black_alpha(175),
-            });
-
-        let modal = egui::Modal::new(Id::unique("mochy_update_modal"))
-            .frame(modal_frame)
-            .backdrop_color(Color32::from_black_alpha(170))
-            .show(ctx, |ui| {
-                ui.set_width(500.0);
-                ui.spacing_mut().item_spacing.y = 0.0;
-
-                match &self.update_state {
-                    UpdateState::Available(info) => {
-                        // ---- Header (with top-right X dismiss button) ----
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 14.0;
-                            egui::Frame::new()
-                                .fill(Color32::from_rgb(0x2C, 0x2C, 0x32))
-                                .corner_radius(12)
-                                .inner_margin(8)
-                                .show(ui, |ui| {
-                                    if let Some(tex) = &self.logo {
-                                        ui.image((tex.id(), egui::vec2(32.0, 32.0)));
-                                    } else {
-                                        ui.allocate_space(egui::vec2(32.0, 32.0));
-                                    }
-                                });
-
-                            ui.vertical(|ui| {
-                                ui.spacing_mut().item_spacing.y = 4.0;
-                                ui.label(
-                                    RichText::new(tr("New update available"))
-                                        .size(21.0)
-                                        .strong()
-                                        .color(text_primary),
-                                );
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 6.0;
-                                    ui.label(
-                                        RichText::new(format!("v{}", crate::updater::CURRENT_VERSION))
-                                            .size(13.0)
-                                            .color(text_muted),
-                                    );
-                                    ui.label(RichText::new("→").size(13.0).color(text_muted));
-                                    ui.label(
-                                        RichText::new(format!("v{}", info.version))
-                                            .size(13.0)
-                                            .strong()
-                                            .color(theme::readable_on_black(self.accent)),
-                                    );
-                                    if info.size_bytes > 0 {
-                                        ui.label(
-                                            RichText::new(format!(
-                                                "·  {:.1} MB",
-                                                info.size_bytes as f64 / (1024.0 * 1024.0)
-                                            ))
-                                            .size(13.0)
-                                            .color(text_muted),
-                                        );
-                                    }
-                                });
-                            });
-
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                                let x_btn = egui::Button::new(
-                                    RichText::new("✕").size(15.0).color(text_secondary),
-                                )
-                                .fill(Color32::TRANSPARENT)
-                                .corner_radius(255)
-                                .min_size(egui::vec2(30.0, 30.0));
-                                if ui.add(x_btn).clicked() {
-                                    close_modal = true;
-                                }
-                            });
-                        });
-
-                        ui.add_space(12.0);
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(tr(
-                                    "Updating only replaces the app executable; your login session and Audio Lab settings are preserved.",
-                                ))
-                                .size(13.0)
-                                .color(text_secondary),
-                            )
-                            .wrap(),
-                        );
-
-                        ui.add_space(18.0);
-                        ui.label(
-                            RichText::new(tr("What's new in this update"))
-                                .size(12.0)
-                                .strong()
-                                .color(text_muted),
-                        );
-                        ui.add_space(8.0);
-
-                        // ---- Inset Scrollable Changelog Box ----
-                        let notes_text = if info.notes.is_empty() {
-                            tr("No release notes provided.")
-                        } else {
-                            info.notes.as_str()
-                        };
-                        egui::Frame::new()
-                            .fill(inset_bg)
-                            .stroke(egui::Stroke::new(1.0, Color32::from_rgb(0x2D, 0x2D, 0x32)))
-                            .corner_radius(12)
-                            .inner_margin(16)
-                            .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                egui::ScrollArea::vertical()
-                                    .id_salt("update_release_notes")
-                                    .max_height(230.0)
-                                    .auto_shrink([false, true])
-                                    .show(ui, |ui| {
-                                        render_release_notes(ui, notes_text, self.accent);
-                                    });
-                            });
-
-                        // ---- Footer Actions (24px separation, right-aligned primary) ----
-                        ui.add_space(24.0);
-                        ui.horizontal(|ui| {
-                            let skip_btn = egui::Button::new(
-                                RichText::new(tr("Skip this version"))
-                                    .size(13.0)
-                                    .color(text_muted),
-                            )
-                            .fill(Color32::TRANSPARENT)
-                            .corner_radius(255)
-                            .min_size(egui::vec2(0.0, 38.0));
-                            if ui.add(skip_btn).clicked() {
-                                skip_version = Some(info.version.clone());
-                                close_modal = true;
-                            }
-
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                ui.spacing_mut().item_spacing.x = 10.0;
-                                let accept_btn = egui::Button::new(
-                                    RichText::new(tr("Update & Restart"))
-                                        .size(13.5)
-                                        .strong()
-                                        .color(theme::on_color(self.accent)),
-                                )
-                                .fill(self.accent)
-                                .corner_radius(255)
-                                .min_size(egui::vec2(188.0, 40.0));
-                                if ui.add(accept_btn).clicked() {
-                                    start_download = Some(info.clone());
-                                }
-
-                                let decline_btn = egui::Button::new(
-                                    RichText::new(tr("Later"))
-                                        .size(13.5)
-                                        .strong()
-                                        .color(text_primary),
-                                )
-                                .fill(Color32::from_rgb(0x32, 0x32, 0x38))
-                                .corner_radius(255)
-                                .min_size(egui::vec2(92.0, 40.0));
-                                if ui.add(decline_btn).clicked() {
-                                    close_modal = true;
-                                }
-                            });
-                        });
-                    }
-                    UpdateState::Downloading { info, downloaded, total } => {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 14.0;
-                            egui::Frame::new()
-                                .fill(Color32::from_rgb(0x2C, 0x2C, 0x32))
-                                .corner_radius(12)
-                                .inner_margin(8)
-                                .show(ui, |ui| {
-                                    if let Some(tex) = &self.logo {
-                                        ui.image((tex.id(), egui::vec2(32.0, 32.0)));
-                                    }
-                                });
-                            ui.vertical(|ui| {
-                                ui.spacing_mut().item_spacing.y = 4.0;
-                                ui.label(
-                                    RichText::new(tr("Downloading update…"))
-                                        .size(20.0)
-                                        .strong()
-                                        .color(text_primary),
-                                );
-                                ui.label(
-                                    RichText::new(format!("v{} — {}", info.version, info.asset_name))
-                                        .size(13.0)
-                                        .color(text_secondary),
-                                );
-                            });
-                        });
-
-                        let frac = match total {
-                            Some(t) if *t > 0 => (*downloaded as f32 / *t as f32).clamp(0.0, 1.0),
-                            _ => 0.0,
-                        };
-                        ui.add_space(20.0);
-                        ui.add(
-                            egui::ProgressBar::new(frac)
-                                .fill(self.accent)
-                                .corner_radius(255)
-                                .desired_height(12.0)
-                                .show_percentage()
-                                .animate(true),
-                        );
-                        ui.add_space(10.0);
-                        let progress_txt = match total {
-                            Some(t) if *t > 0 => format!(
-                                "{:.1} / {:.1} MB",
-                                *downloaded as f64 / (1024.0 * 1024.0),
-                                *t as f64 / (1024.0 * 1024.0)
-                            ),
-                            _ => format!("{:.1} MB", *downloaded as f64 / (1024.0 * 1024.0)),
-                        };
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(progress_txt).size(12.5).color(text_muted));
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                let cancel_btn = egui::Button::new(
-                                    RichText::new(tr("Cancel")).size(13.5).strong().color(text_primary),
-                                )
-                                .fill(Color32::from_rgb(0x32, 0x32, 0x38))
-                                .corner_radius(255)
-                                .min_size(egui::vec2(92.0, 34.0));
-                                if ui.add(cancel_btn).clicked() {
-                                    cancel_download = true;
-                                }
-                            });
-                        });
-                    }
-                    UpdateState::Error { info, message } => {
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new(tr("Update failed"))
-                                    .size(20.0)
-                                    .strong()
-                                    .color(Color32::from_rgb(0xFF, 0x8A, 0x8A)),
-                            );
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                let x_btn = egui::Button::new(
-                                    RichText::new("✕").size(15.0).color(text_secondary),
-                                )
-                                .fill(Color32::TRANSPARENT)
-                                .corner_radius(255)
-                                .min_size(egui::vec2(30.0, 30.0));
-                                if ui.add(x_btn).clicked() {
-                                    close_modal = true;
-                                }
-                            });
-                        });
-                        ui.add_space(14.0);
-                        egui::Frame::new()
-                            .fill(inset_bg)
-                            .stroke(egui::Stroke::new(1.0, Color32::from_rgb(0x66, 0x2B, 0x2B)))
-                            .corner_radius(12)
-                            .inner_margin(14)
-                            .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                ui.add(egui::Label::new(RichText::new(message).size(13.5).color(text_secondary)).wrap());
-                            });
-                        ui.add_space(22.0);
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.spacing_mut().item_spacing.x = 10.0;
-                            if let Some(rel) = info {
-                                let retry_btn = egui::Button::new(
-                                    RichText::new(tr("Retry"))
-                                        .size(13.5)
-                                        .strong()
-                                        .color(theme::on_color(self.accent)),
-                                )
-                                .fill(self.accent)
-                                .corner_radius(255)
-                                .min_size(egui::vec2(116.0, 38.0));
-                                if ui.add(retry_btn).clicked() {
-                                    start_download = Some(rel.clone());
-                                }
-                            }
-                            let close_btn = egui::Button::new(
-                                RichText::new(tr("Close")).size(13.5).strong().color(text_primary),
-                            )
-                            .fill(Color32::from_rgb(0x32, 0x32, 0x38))
-                            .corner_radius(255)
-                            .min_size(egui::vec2(92.0, 38.0));
-                            if ui.add(close_btn).clicked() {
-                                close_modal = true;
-                            }
-                        });
-                    }
-                    UpdateState::Idle | UpdateState::Checking => {
-                        close_modal = true;
-                    }
-                }
-            });
-
-        // Allow Esc / backdrop click to dismiss unless a download is in progress.
-        let is_downloading = matches!(self.update_state, UpdateState::Downloading { .. });
-        if !is_downloading && modal.should_close() {
-            close_modal = true;
-        }
-
-        if let Some(v) = skip_version {
-            self.settings.updates.ignored_version = Some(v);
-        }
-        if cancel_download {
-            self.cancel_update_download();
-        } else if let Some(info) = start_download {
-            self.start_update_download(info);
-        } else if close_modal {
-            self.update_modal_open = false;
-            if matches!(self.update_state, UpdateState::Error { .. }) {
-                self.update_state = UpdateState::Idle;
+        match update_modal::show(ctx, &self.update_state, self.accent, self.logo.as_ref()) {
+            ModalAction::None => {}
+            ModalAction::Download(info) => self.start_update_download(info),
+            ModalAction::Cancel => self.cancel_update_download(),
+            ModalAction::Skip(version) => {
+                self.settings.updates.ignored_version = Some(version);
+                self.close_update_modal();
             }
+            ModalAction::Close => self.close_update_modal(),
+        }
+    }
+
+    fn close_update_modal(&mut self) {
+        self.update_modal_open = false;
+        if matches!(self.update_state, crate::updater::UpdateState::Error { .. }) {
+            self.update_state = crate::updater::UpdateState::Idle;
         }
     }
 
@@ -2077,52 +1754,6 @@ fn initial_accent(s: &AppSettings) -> Color32 {
 
 fn rgb_u32(c: u32) -> Color32 {
     Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)
-}
-
-/// Lightweight Spotify-style markdown renderer for GitHub release notes.
-fn render_release_notes(ui: &mut Ui, notes: &str, accent: Color32) {
-    let dot_color = theme::readable_on_black(accent);
-    let body_color = Color32::from_rgb(0xC8, 0xC8, 0xCE);
-    let mut first_block = true;
-    ui.spacing_mut().item_spacing.y = 7.0;
-
-    for raw_line in notes.lines() {
-        let line = raw_line.trim();
-        if line.is_empty() {
-            continue;
-        }
-        if first_block && line.starts_with("# ") {
-            // Top release title is already shown in the modal header.
-            continue;
-        }
-        if let Some(h) = line.strip_prefix("### ") {
-            if !first_block {
-                ui.add_space(6.0);
-            }
-            ui.label(RichText::new(h.trim()).size(13.5).strong().color(Color32::WHITE));
-        } else if let Some(h) = line.strip_prefix("## ") {
-            if !first_block {
-                ui.add_space(8.0);
-            }
-            ui.label(RichText::new(h.trim()).size(14.5).strong().color(Color32::WHITE));
-        } else if let Some(h) = line.strip_prefix("# ") {
-            if !first_block {
-                ui.add_space(8.0);
-            }
-            ui.label(RichText::new(h.trim()).size(15.5).strong().color(Color32::WHITE));
-        } else if let Some(item) = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")) {
-            let clean = item.replace('`', "");
-            ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                ui.label(RichText::new("•").size(13.5).strong().color(dot_color));
-                ui.add(egui::Label::new(RichText::new(clean).size(13.5).color(body_color)).wrap());
-            });
-        } else {
-            let clean = line.replace('`', "");
-            ui.add(egui::Label::new(RichText::new(clean).size(13.5).color(body_color)).wrap());
-        }
-        first_block = false;
-    }
 }
 
 fn short(s: &str, n: usize) -> String {

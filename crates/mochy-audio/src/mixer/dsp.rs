@@ -79,6 +79,9 @@ impl OnePole {
     }
 }
 
+/// Q of a 2nd-order Butterworth section (1/√2).
+pub const BUTTERWORTH_Q: f32 = std::f32::consts::FRAC_1_SQRT_2;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FilterShape {
     LowPass,
@@ -322,7 +325,7 @@ mod tests {
         let mut b = Biquad::default();
         b.set(FilterShape::Peak, 48_000.0, 1000.0, 1.0, 6.0);
         assert!((gain_to_db(b.magnitude(48_000.0, 1000.0)) - 6.0).abs() < 0.05);
-        b.set(FilterShape::LowPass, 48_000.0, 1000.0, 0.7071, 0.0);
+        b.set(FilterShape::LowPass, 48_000.0, 1000.0, BUTTERWORTH_Q, 0.0);
         assert!(b.magnitude(48_000.0, 10_000.0) < 0.05);
     }
 }

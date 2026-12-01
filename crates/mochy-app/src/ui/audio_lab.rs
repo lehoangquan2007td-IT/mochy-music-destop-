@@ -192,11 +192,6 @@ impl AudioLabView {
         self.spectrum_stamp = Some(std::time::Instant::now());
     }
 
-    /// Index of the node selected in the graph, if any.
-    pub fn selected_node(&self) -> Option<usize> {
-        self.selected
-    }
-
     /// Draw the full Audio Lab page. Returns `true` if `lab` was modified.
     pub fn show(&mut self, ui: &mut Ui, lab: &mut AudioLab, accent: Color32) -> bool {
         let before = lab.clone();

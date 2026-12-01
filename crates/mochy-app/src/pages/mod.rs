@@ -30,7 +30,6 @@ use crate::actions::LoadState;
 /// Data fetched from YTM / the DB, keyed by id.
 #[derive(Default)]
 pub struct Data {
-    pub home: Option<LoadState<Vec<Shelf>>>,
     pub albums: HashMap<String, LoadState<(Album, Vec<Song>)>>,
     pub artists: HashMap<String, LoadState<(Artist, Vec<Shelf>)>>,
     pub playlists_remote: HashMap<String, LoadState<(Playlist, Vec<Song>)>>,

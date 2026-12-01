@@ -601,7 +601,8 @@ pub(crate) fn onset_envelope(raw: &[f32]) -> Vec<f32> {
 pub(crate) fn estimate_tempo(onset: &[f32]) -> Option<(f32, f32)> {
     let fps = FRAMES_PER_SECOND;
     let min_lag = (60.0 / 200.0 * fps).round() as usize;
-    let max_lag = ((60.0 / 60.0 * fps).round() as usize).min(onset.len() / 3);
+    // slowest tempo considered: 60 BPM, i.e. one beat per second
+    let max_lag = (fps.round() as usize).min(onset.len() / 3);
     if max_lag <= min_lag + 2 {
         return None;
     }
