@@ -233,7 +233,7 @@ fn choice(ui: &mut Ui, head: &str, desc: &str, enabled: bool) -> bool {
                 })
             })
             .response;
-        let r = ui.interact(r.rect.union(ui.min_rect()), ui.id().with(head), egui::Sense::click());
+        let r = ui.interact(r.rect.union(ui.min_rect()), ui.scope_id().with(head), egui::Sense::click());
         clicked = enabled && r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
     });
     clicked

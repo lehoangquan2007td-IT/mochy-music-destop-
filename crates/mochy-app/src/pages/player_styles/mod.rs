@@ -11,6 +11,7 @@ pub mod bedside;
 pub mod click_wheel;
 mod clock;
 mod settings_ui;
+pub mod share;
 mod switcher;
 pub mod turntable;
 
@@ -77,6 +78,7 @@ pub fn begin_frame(ctx: &egui::Context, s: &mut AppSettings, song: Option<&Song>
         youtube_normalization: s.playback.audio_normalization,
     });
     stream_facts::note_now(song, volume);
+    share::note_now(song);
     let mut player = s.player.clone();
     if let Some(st) = shots_style() {
         player.style = st;
@@ -473,10 +475,15 @@ pub fn style_switcher(ui: &mut Ui, cx: &mut Ctx, at: Pos2, color: Color32) {
             }
             pick
         });
-    if let Some(switcher::PanelPick::OpenSettings) = picked.and_then(|p| p.inner) {
-        cx.act(Action::Navigate(crate::nav::Route::Settings));
-        cx.act(Action::SetNowPlaying(false));
+    match picked.and_then(|p| p.inner) {
+        Some(switcher::PanelPick::OpenSettings) => {
+            cx.act(Action::Navigate(crate::nav::Route::Settings));
+            cx.act(Action::SetNowPlaying(false));
+        }
+        Some(switcher::PanelPick::ShareCard) => share::open(),
+        None => {}
     }
+    share::show(ui.ctx(), cx);
 }
 
 /// A small "layouts" glyph: a frame split into a big pane and two small ones.

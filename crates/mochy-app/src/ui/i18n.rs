@@ -263,6 +263,13 @@ static VI: LazyLock<HashMap<&'static str, &'static str>> = LazyLock::new(|| {
         ("Hello!", "Xin chào!"),
         ("welcome to mochy!", "chào mừng đến với mochy!"),
         ("You're good to go", "Mọi thứ đã sẵn sàng"),
+        ("Share card", "Thẻ chia sẻ"),
+        ("Share card…", "Thẻ chia sẻ…"),
+        ("Copy image", "Sao chép ảnh"),
+        ("Save PNG…", "Lưu PNG…"),
+        ("Copied to the clipboard", "Đã sao chép vào bộ nhớ tạm"),
+        ("Saved", "Đã lưu"),
+        ("Couldn't save the image", "Không thể lưu ảnh"),
         // ---- updates ---------------------------------------------------------
         ("Updates", "Cập nhật"),
         ("Automatically check for updates on startup", "Tự động kiểm tra cập nhật khi mở ứng dụng"),

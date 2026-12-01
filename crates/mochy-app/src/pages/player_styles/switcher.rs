@@ -20,6 +20,8 @@ const GAP: f32 = 8.0;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum PanelPick {
     OpenSettings,
+    /// The share card of the playing song.
+    ShareCard,
 }
 
 /// Draw the panel over `look`; changes are made to `look` in place.
@@ -105,6 +107,10 @@ pub(super) fn panel(ui: &mut Ui, look: &mut PlayerLook) -> Option<PanelPick> {
         if ui.button(tr("More in Settings…")).clicked() {
             ui.close();
             pick = Some(PanelPick::OpenSettings);
+        }
+        if ui.button(tr("Share card…")).clicked() {
+            ui.close();
+            pick = Some(PanelPick::ShareCard);
         }
     });
     pick
