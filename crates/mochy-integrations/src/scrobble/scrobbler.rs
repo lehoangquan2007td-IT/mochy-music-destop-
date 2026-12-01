@@ -1,4 +1,5 @@
-//! Sends what's played to Last.fm and Libre.fm (Android `Scrobbler`). Every
+//! Sends what's played to Last.fm, Libre.fm and ListenBrainz (Android
+//! `Scrobbler` + `ScrobbleBackend`). Every
 //! play is saved to the [`ScrobbleQueue`] first and sent from there, so nothing
 //! is lost offline: what's left is tried again later with growing waits (the
 //! desktop stand-in for WorkManager). Now Playing goes straight out and is never
@@ -11,6 +12,7 @@ use std::time::Duration;
 use mochy_core::integrations::{ScrobbleAccount, ScrobbleSettings};
 
 use super::audioscrobbler::{Audioscrobbler, MAX_BATCH, ScrobbleError, ScrobbleTrack};
+use super::listenbrainz::{self, ListenBrainz};
 use super::queue::{PendingScrobble, ScrobbleQueue, ScrobbleSite};
 use crate::unix_secs;
 
@@ -21,10 +23,48 @@ pub enum ScrobblerEvent {
     SignedOut(ScrobbleSite),
 }
 
+/// One service's API (Android `ScrobbleBackend`): Audioscrobbler 2.0 for
+/// Last.fm / Libre.fm, or ListenBrainz.
+#[derive(Clone)]
+pub enum Backend {
+    Audioscrobbler(Audioscrobbler),
+    ListenBrainz(ListenBrainz),
+}
+
+impl Backend {
+    pub fn max_batch(&self) -> usize {
+        match self {
+            Backend::Audioscrobbler(_) => MAX_BATCH,
+            Backend::ListenBrainz(_) => listenbrainz::MAX_BATCH,
+        }
+    }
+
+    pub async fn update_now_playing(&self, session: &str, track: &ScrobbleTrack) -> Result<(), ScrobbleError> {
+        match self {
+            Backend::Audioscrobbler(a) => a.update_now_playing(session, track).await,
+            Backend::ListenBrainz(l) => l.update_now_playing(session, track).await,
+        }
+    }
+
+    pub async fn scrobble(&self, session: &str, plays: &[(ScrobbleTrack, i64)]) -> Result<(), ScrobbleError> {
+        match self {
+            Backend::Audioscrobbler(a) => a.scrobble(session, plays).await,
+            Backend::ListenBrainz(l) => l.scrobble(session, plays).await,
+        }
+    }
+
+    pub async fn love(&self, session: &str, artist: &str, track: &str, love: bool) -> Result<(), ScrobbleError> {
+        match self {
+            Backend::Audioscrobbler(a) => a.love(session, artist, track, love).await,
+            Backend::ListenBrainz(l) => l.love(session, artist, track, love).await,
+        }
+    }
+}
+
 #[derive(Clone)]
 struct SiteState {
     site: ScrobbleSite,
-    api: Audioscrobbler,
+    api: Backend,
     session: String,
     enabled: bool,
 }
@@ -57,25 +97,40 @@ pub struct Scrobbler {
     inner: Arc<Inner>,
 }
 
-/// The API client for one site from its settings.
+/// The Audioscrobbler client for Last.fm / Libre.fm from its settings
+/// (ListenBrainz has no API key: use [`ListenBrainz`] directly).
 pub fn api_for(site: ScrobbleSite, acc: &ScrobbleAccount) -> Audioscrobbler {
     match site {
         ScrobbleSite::LastFm => Audioscrobbler::new(Audioscrobbler::LASTFM_ROOT, Audioscrobbler::LASTFM_AUTH, &acc.api_key, &acc.api_secret, false),
-        ScrobbleSite::LibreFm => Audioscrobbler::new(Audioscrobbler::LIBREFM_ROOT, Audioscrobbler::LIBREFM_AUTH, &acc.api_key, &acc.api_secret, true),
+        ScrobbleSite::LibreFm | ScrobbleSite::ListenBrainz => {
+            Audioscrobbler::new(Audioscrobbler::LIBREFM_ROOT, Audioscrobbler::LIBREFM_AUTH, &acc.api_key, &acc.api_secret, true)
+        }
     }
 }
 
-pub fn account(s: &ScrobbleSettings, site: ScrobbleSite) -> &ScrobbleAccount {
+/// The Audioscrobbler account of `site`; None for ListenBrainz.
+pub fn account(s: &ScrobbleSettings, site: ScrobbleSite) -> Option<&ScrobbleAccount> {
     match site {
-        ScrobbleSite::LastFm => &s.lastfm,
-        ScrobbleSite::LibreFm => &s.librefm,
+        ScrobbleSite::LastFm => Some(&s.lastfm),
+        ScrobbleSite::LibreFm => Some(&s.librefm),
+        ScrobbleSite::ListenBrainz => None,
     }
 }
 
-pub fn account_mut(s: &mut ScrobbleSettings, site: ScrobbleSite) -> &mut ScrobbleAccount {
+pub fn account_mut(s: &mut ScrobbleSettings, site: ScrobbleSite) -> Option<&mut ScrobbleAccount> {
     match site {
-        ScrobbleSite::LastFm => &mut s.lastfm,
-        ScrobbleSite::LibreFm => &mut s.librefm,
+        ScrobbleSite::LastFm => Some(&mut s.lastfm),
+        ScrobbleSite::LibreFm => Some(&mut s.librefm),
+        ScrobbleSite::ListenBrainz => None,
+    }
+}
+
+/// Signed in to `site`: a session key (Last.fm / Libre.fm), or a ListenBrainz
+/// username plus its stored token.
+pub fn is_signed_in(s: &ScrobbleSettings, site: ScrobbleSite, listenbrainz_token: Option<&str>) -> bool {
+    match account(s, site) {
+        Some(acc) => acc.is_signed_in(),
+        None => !s.listenbrainz.username.is_empty() && listenbrainz_token.is_some_and(|t| !t.is_empty()),
     }
 }
 
@@ -95,12 +150,16 @@ impl Scrobbler {
     }
 
     /// Apply the current settings (cheap when unchanged). Plays left from last
-    /// time go out as soon as an account is configured.
-    pub fn configure(&self, s: &ScrobbleSettings) {
+    /// time go out as soon as an account is configured. `listenbrainz_token`
+    /// is the decrypted user token (kept out of the settings file).
+    pub fn configure(&self, s: &ScrobbleSettings, listenbrainz_token: Option<&str>) {
+        let lb_token = listenbrainz_token.unwrap_or_default();
+        // in memory only, never logged
         let fingerprint = format!(
-            "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+            "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
             s.lastfm.api_key, s.lastfm.api_secret, s.lastfm.session_key, s.lastfm.enabled,
             s.librefm.api_key, s.librefm.api_secret, s.librefm.session_key, s.librefm.enabled,
+            s.listenbrainz.username, s.listenbrainz.enabled, lb_token,
             s.use_now_playing, s.send_likes
         );
         let had_sites;
@@ -112,14 +171,19 @@ impl Scrobbler {
             had_sites = c.sites.iter().map(|x| x.site).collect::<Vec<_>>();
             c.sites = ScrobbleSite::ALL
                 .iter()
-                .filter_map(|&site| {
-                    let acc = account(s, site);
-                    (acc.is_configured() && acc.is_signed_in()).then(|| SiteState {
+                .filter_map(|&site| match account(s, site) {
+                    Some(acc) => (acc.is_configured() && acc.is_signed_in()).then(|| SiteState {
                         site,
-                        api: api_for(site, acc),
+                        api: Backend::Audioscrobbler(api_for(site, acc)),
                         session: acc.session_key.clone(),
                         enabled: acc.enabled,
-                    })
+                    }),
+                    None => is_signed_in(s, site, Some(lb_token)).then(|| SiteState {
+                        site,
+                        api: Backend::ListenBrainz(ListenBrainz::default()),
+                        session: lb_token.to_string(),
+                        enabled: s.listenbrainz.enabled,
+                    }),
                 })
                 .collect();
             c.use_now_playing = s.use_now_playing;
@@ -128,7 +192,7 @@ impl Scrobbler {
         }
         // Signed out in settings: nothing waiting for that site can go any more.
         for site in had_sites {
-            if !account(s, site).is_signed_in() {
+            if !is_signed_in(s, site, Some(lb_token)) {
                 self.inner.queue.lock().unwrap().forget(site);
             }
         }
@@ -219,7 +283,7 @@ impl Scrobbler {
         // paused services still get plays from before the pause
         for s in self.sites(true) {
             loop {
-                let batch = self.inner.queue.lock().unwrap().next_for(s.site, MAX_BATCH, unix_secs());
+                let batch = self.inner.queue.lock().unwrap().next_for(s.site, s.api.max_batch(), unix_secs());
                 if batch.is_empty() {
                     break;
                 }
@@ -314,6 +378,17 @@ pub fn sign_in_error_message(e: &ScrobbleError) -> String {
     }
 }
 
+/// Human-readable message for a failed ListenBrainz token sign-in.
+pub fn listenbrainz_error_message(e: &ScrobbleError) -> String {
+    if e.is_network() {
+        "Couldn't reach the server — check your connection.".into()
+    } else if e.is_wrong_login() {
+        "That ListenBrainz token isn't valid. Copy it again from your ListenBrainz settings.".into()
+    } else {
+        e.message.clone()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -336,18 +411,50 @@ mod tests {
         assert_eq!(s.pending(), 0, "no account: nothing queued");
         let mut cfg = ScrobbleSettings::default();
         cfg.lastfm = ScrobbleAccount { api_key: "k".into(), api_secret: "s".into(), session_key: "sk".into(), username: "u".into(), enabled: false };
-        s.configure(&cfg);
+        s.configure(&cfg, None);
         assert!(!s.has_active_site());
         s.scrobble(t.clone(), 1);
         assert_eq!(s.pending(), 0, "paused account: nothing queued");
         // Signing out in settings forgets what waits for that site.
         cfg.lastfm.enabled = true;
-        s.configure(&cfg);
+        s.configure(&cfg, None);
         assert!(s.has_active_site());
         s.inner.queue.lock().unwrap().add(PendingScrobble { track: t, started_at: unix_secs(), sites: [ScrobbleSite::LastFm].into() });
         cfg.lastfm.session_key.clear();
-        s.configure(&cfg);
+        s.configure(&cfg, None);
         assert_eq!(s.pending(), 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[tokio::test]
+    async fn listenbrainz_needs_name_and_token() {
+        let dir = std::env::temp_dir().join(format!("mochy-scrobbler-lb-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let s = Scrobbler::new(tokio::runtime::Handle::current(), dir.join("q.json"));
+        let mut cfg = ScrobbleSettings::default();
+        cfg.listenbrainz.username = "me".into();
+        cfg.listenbrainz.enabled = true;
+        // a name but no token (e.g. settings restored on another PC): not signed in
+        s.configure(&cfg, None);
+        assert!(!s.has_active_site());
+        assert!(!is_signed_in(&cfg, ScrobbleSite::ListenBrainz, Some("")));
+        s.configure(&cfg, Some("tok"));
+        assert!(s.has_active_site());
+        let sites = s.sites(false);
+        assert_eq!(sites.len(), 1);
+        assert_eq!(sites[0].site, ScrobbleSite::ListenBrainz);
+        assert_eq!(sites[0].api.max_batch(), 100);
+        assert!(account(&cfg, ScrobbleSite::ListenBrainz).is_none());
+        assert!(account(&cfg, ScrobbleSite::LastFm).is_some());
+        // token removed: what waits for ListenBrainz is forgotten
+        s.inner.queue.lock().unwrap().add(PendingScrobble {
+            track: ScrobbleTrack { artist: "A".into(), track: "T".into(), album: None, duration_seconds: None },
+            started_at: unix_secs(),
+            sites: [ScrobbleSite::ListenBrainz].into(),
+        });
+        s.configure(&cfg, None);
+        assert_eq!(s.pending(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
 }
