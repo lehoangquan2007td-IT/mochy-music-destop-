@@ -36,13 +36,16 @@ const TOAST_SECS: f32 = 4.0;
 
 pub fn run(rt: tokio::runtime::Handle, instance: Option<crate::tray::Instance>) -> eframe::Result {
     let store = SettingsStore::open_default();
-    let settings = match store.load() {
+    // UI agent: no settings file yet = first run (shows the setup once).
+    let first_run = !store.path().exists();
+    let mut settings = match store.load() {
         Ok(s) => s,
         Err(e) => {
             tracing::warn!("settings load failed ({e}); using defaults");
             AppSettings::default()
         }
     };
+    crate::ui::onboarding::init(&mut settings, first_run);
     let mut vp = egui::ViewportBuilder::default()
         .with_title("Mochy Music")
         .with_app_id("mochy-music")
@@ -1979,6 +1982,11 @@ impl eframe::App for MochyApp {
         self.draw(ui);
         self.handle_dialog(&ctx);
         self.handle_update_modal(&ctx);
+        // UI agent: first-run setup (only until finished or skipped).
+        if let Some(crate::ui::onboarding::SetupEvent::OpenSettings(q)) = crate::ui::onboarding::show(&ctx, &mut self.settings) {
+            self.nav.go(Route::Settings);
+            crate::ui::settings_search::set_query(&ctx, q);
+        }
         // Song editing (songedit): edit window, then refresh what an edit touched.
         crate::songedit::ui::show(&ctx, &self.svc, &mut self.images);
         let edited = crate::songedit::take_changed();

@@ -133,6 +133,17 @@ fn request(r: Request) {
     }
 }
 
+// ---- UI agent: first-run setup shortcuts ----
+/// Open the Google sign-in window (Windows), like the corner "Sign in".
+pub fn start_sign_in() {
+    request(Request::SignIn { fresh: false });
+}
+
+/// Signed in to YouTube Music right now.
+pub fn signed_in() -> bool {
+    shared().and_then(|sh| sh.view.lock().ok().map(|v| matches!(v.status, Status::SignedIn))).unwrap_or(false)
+}
+
 /// Extra Home shelves, `None` when signed out.
 pub fn home_extras() -> Option<Arc<HomeExtras>> {
     let sh = shared()?;
