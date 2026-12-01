@@ -18,5 +18,8 @@ pub mod backup_settings;
 // --- end backups ---
 // Mix It (custom playlist transitions)
 pub mod mixit;
+// Audio Lab: 3D Sims (Stage), 8D audio, Liveprog
+pub mod lab_extras;
+pub mod stage;
 
 pub use error::{CoreError, Result};

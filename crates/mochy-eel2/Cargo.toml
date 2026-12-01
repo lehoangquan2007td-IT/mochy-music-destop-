@@ -1,0 +1,14 @@
+[package]
+name = "mochy-eel2"
+description = "Liveprog: JamesDSP's EEL2 script engine (C, built with cc) behind a safe Rust wrapper"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+build = "build.rs"
+links = "mochy_eel2"
+
+[dependencies]
+regex = "1.13.1"
+
+[build-dependencies]
+cc = "1.11"

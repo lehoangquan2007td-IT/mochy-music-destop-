@@ -21,6 +21,9 @@ pub mod fx;
 pub mod kit;
 #[path = "audio_lab_quality.rs"]
 pub mod quality;
+// 3D Sims / 8D Audio / Liveprog cards and the 3D Sims room page
+#[path = "audio_lab_space.rs"]
+pub mod space;
 
 use std::ops::RangeInclusive;
 
@@ -94,6 +97,8 @@ impl LabTab {
             "effects" | "fx" => LabTab::Effects,
             "headphones" | "autoeq" => LabTab::Headphones,
             "quality" => LabTab::Quality,
+            // the 3D Sims room opens from the Audio FX page
+            "stage" | "3d" => LabTab::Effects,
             _ => LabTab::Equalizer,
         }
     }
@@ -122,6 +127,8 @@ struct CurveCache {
 pub struct AudioLabView {
     tab: LabTab,
     fx: fx::FxState,
+    /// 3D Sims / 8D / Liveprog.
+    space: space::SpaceState,
     db: db::DbState,
     follower: kit::LevelFollower,
     hub_gains: [f32; 3],
@@ -146,6 +153,7 @@ impl Default for AudioLabView {
         Self {
             tab: LabTab::from_env(),
             fx: Default::default(),
+            space: space::SpaceState::from_env(),
             db: Default::default(),
             follower: Default::default(),
             hub_gains: [0.0; 3],
@@ -233,6 +241,13 @@ impl AudioLabView {
                 self.eq_card(ui, &mut lab.eq, &mut lab.user_presets, accent);
                 self.autoeq_card(ui, &mut lab.eq, accent);
             }
+            // ---- 3D Sims room page (opened from its card below the effects) ----
+            LabTab::Effects if self.space.room_open() => {
+                let dt = ui.input(|i| i.stable_dt).clamp(0.0, 0.1);
+                if space::stage_page(ui, lab, &mut self.space, accent, dt) {
+                    self.space.set_room_open(false);
+                }
+            }
             LabTab::Effects => {
                 let t = ui.input(|i| i.time) as f32;
                 let dt = ui.input(|i| i.stable_dt).clamp(0.0, 0.1);
@@ -247,6 +262,10 @@ impl AudioLabView {
                     accent,
                 };
                 fx::page(ui, lab, &mut self.fx, &f);
+                // ---- 3D Sims / 8D Audio / Liveprog ----
+                if space::fx_cards(ui, lab, &mut self.space, accent, dt) {
+                    self.space.set_room_open(true);
+                }
                 crate::ui::pace::animate_after(ui.ctx(), std::time::Duration::from_millis(33));
             }
             LabTab::Headphones => db::page(ui, &mut lab.eq, &mut self.db, accent),
@@ -355,6 +374,8 @@ impl AudioLabView {
         ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
         if let Some(t) = pick {
             self.tab = t;
+            // a hub card leads to that page's top, not into the 3D Sims room
+            self.space.set_room_open(false);
         }
         if moving || (eq_on && punch > 0.01) || glow > 0.01 {
             crate::ui::pace::animate_after(ui.ctx(), std::time::Duration::from_millis(33));
@@ -1102,6 +1123,8 @@ fn fin(v: &mut f32, lo: f32, hi: f32, default: f32) {
 
 /// Clamp every Audio Lab value to its documented range.
 pub fn sanitize(lab: &mut AudioLab) {
+    // 3D Sims / 8D
+    space::sanitize(lab);
     let eq = &mut lab.eq;
     eq.nodes.truncate(MAX_BANDS);
     for n in &mut eq.nodes {

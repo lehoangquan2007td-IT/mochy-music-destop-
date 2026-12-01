@@ -2993,6 +2993,7 @@ version = "0.1.8"
 dependencies = [
  "cpal",
  "mochy-core",
+ "mochy-eel2",
  "realfft",
  "reqwest",
  "rtrb",
@@ -3026,6 +3027,14 @@ dependencies = [
  "reqwest",
  "thiserror 2.0.21",
  "tokio",
+]
+
+[[package]]
+name = "mochy-eel2"
+version = "0.1.8"
+dependencies = [
+ "cc",
+ "regex",
 ]
 
 [[package]]

@@ -960,6 +960,8 @@ pub fn apply_audio_lab(engine: &EngineHandle, lab: &AudioLab) {
     engine.send(Command::SetPitch { semitones: lab.pitch_semitones, preserve_pitch: lab.preserve_pitch });
     engine.send(Command::SetReverb { reverb: lab.reverb.clone() });
     engine.send(Command::SetSpatial { spatial: lab.spatial.clone() });
+    // 3D Sims / 8D / Liveprog go through their own lock-free hand-off (dsp/lab_extras.rs)
+    mochy_audio::dsp::lab_extras::apply(&lab.stage, &lab.eight_d, &lab.liveprog);
 }
 
 /// A song title reduced to what identifies the song: lowercase, without

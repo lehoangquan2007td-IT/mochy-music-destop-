@@ -47,6 +47,16 @@ pub fn active_effects(lab: &AudioLab) -> Vec<&'static str> {
     if lab.volume_curve_enabled {
         v.push("Volume");
     }
+    // ---- 3D Sims / 8D Audio / Liveprog (audio_lab_space.rs) ----
+    if lab.stage.enabled {
+        v.push("3D Sims");
+    }
+    if lab.eight_d.enabled {
+        v.push("8D Audio");
+    }
+    if lab.liveprog.enabled && !lab.liveprog.script.trim().is_empty() {
+        v.push("Liveprog");
+    }
     v
 }
 

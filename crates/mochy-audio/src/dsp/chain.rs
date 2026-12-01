@@ -9,6 +9,8 @@ use super::limiter::PeakLimiter;
 use super::loudness::LoudnessProcessor;
 use super::reverb::{Reverb, ReverbParams};
 use super::spatial::{Spatial, SpatialParams};
+// 3D Sims / 8D / Liveprog (fed through dsp/lab_extras.rs, not ParamMsg)
+use super::lab_extras::LabExtras;
 
 /// Loudness processor parameters.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -79,6 +81,8 @@ pub struct OutputChain {
     gain: f32,
     gain_target: f32,
     gain_step: f32,
+    /// Liveprog + 3D Sims (after the limiter) and 8D (after loudness).
+    extras: LabExtras,
 }
 
 impl OutputChain {
@@ -96,6 +100,7 @@ impl OutputChain {
             gain: p.gain,
             gain_target: p.gain,
             gain_step: 0.0,
+            extras: LabExtras::new(sample_rate),
         }
     }
 
@@ -156,15 +161,22 @@ impl OutputChain {
         self.reverb.reset();
         self.spatial.reset();
         self.loudness.reset();
+        self.extras.reset();
     }
 
     /// Process stereo interleaved samples in place.
     pub fn process(&mut self, buf: &mut [f32]) {
         self.eq.process(buf);
         self.limiter.process(buf, 2);
+        // ---- Liveprog, 3D Sims ----
+        self.extras.process_pre(buf);
+        self.spatial.set_stage_active(self.extras.stage_active());
+        // ----
         self.reverb.process(buf);
         self.spatial.process(buf);
         self.loudness.process(buf);
+        // ---- 8D ----
+        self.extras.process_post(buf);
         if self.gain == self.gain_target {
             let g = self.gain;
             if g != 1.0 {
