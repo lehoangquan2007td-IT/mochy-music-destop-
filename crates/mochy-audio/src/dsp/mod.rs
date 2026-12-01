@@ -12,6 +12,10 @@ mod loudness;
 mod resampler;
 mod reverb;
 pub(crate) mod spatial;
+// ---- 3D Sims (Stage), 8D audio, Liveprog ----
+pub mod eight_d;
+pub mod lab_extras;
+pub mod stage;
 mod stretch;
 
 pub use biquad::{Biquad, EqDesign, EqProcessor};
@@ -24,3 +28,5 @@ pub use resampler::SincResampler;
 pub use reverb::{Reverb, ReverbParams};
 pub use spatial::{Spatial, SpatialParams};
 pub use stretch::TimeStretch;
+pub use eight_d::{EightD, EightDParams};
+pub use stage::StageEngine;

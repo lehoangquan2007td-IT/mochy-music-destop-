@@ -13,5 +13,8 @@ pub mod models;
 pub mod player_look;
 pub mod settings;
 pub mod download_settings;
+// Audio Lab: 3D Sims (Stage), 8D audio, Liveprog
+pub mod lab_extras;
+pub mod stage;
 
 pub use error::{CoreError, Result};

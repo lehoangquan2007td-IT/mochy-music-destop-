@@ -145,6 +145,13 @@ pub struct AudioLab {
     pub spatial: SpatialSettings,
     /// User-saved EQ presets (Android `presets` key).
     pub user_presets: Vec<crate::eq::UserEqPreset>,
+    // ---- 3D Sims / 8D / Liveprog (crate::stage, crate::lab_extras) ----
+    #[serde(default)]
+    pub stage: crate::stage::StageSettings,
+    #[serde(default)]
+    pub eight_d: crate::lab_extras::EightDSettings,
+    #[serde(default)]
+    pub liveprog: crate::lab_extras::LiveprogSettings,
 }
 
 impl Default for AudioLab {
@@ -165,6 +172,10 @@ impl Default for AudioLab {
             reverb: ReverbSettings::default(),
             spatial: SpatialSettings::default(),
             user_presets: Vec::new(),
+            // 3D Sims / 8D / Liveprog
+            stage: Default::default(),
+            eight_d: Default::default(),
+            liveprog: Default::default(),
         }
     }
 }

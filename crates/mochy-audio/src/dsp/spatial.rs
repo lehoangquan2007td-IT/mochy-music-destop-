@@ -304,6 +304,8 @@ pub struct Spatial {
     sp_amount: f32,
     mono_amount: f32,
     width: f32,
+    /// 3D Sims is placing the sound: crossfeed / virtual speakers stand aside (Android does the same).
+    stage_active: bool,
 }
 
 impl Spatial {
@@ -318,6 +320,7 @@ impl Spatial {
             sp_amount: 0.0,
             mono_amount: 0.0,
             width: 1.0,
+            stage_active: false,
         };
         s.reset();
         s
@@ -327,10 +330,16 @@ impl Spatial {
         self.params = params;
     }
 
+    /// While 3D Sims plays, the head renderers glide out (mono and width stay).
+    pub fn set_stage_active(&mut self, active: bool) {
+        self.stage_active = active;
+    }
+
     fn targets(&self) -> (f32, f32, f32, f32) {
         let p = &self.params;
-        let sp = if p.speakers { p.amount } else { 0.0 };
-        let cf = if p.crossfeed && !p.speakers { p.amount } else { 0.0 };
+        let amount = if self.stage_active { 0.0 } else { p.amount };
+        let sp = if p.speakers { amount } else { 0.0 };
+        let cf = if p.crossfeed && !p.speakers { amount } else { 0.0 };
         let mono = if p.mono { 1.0 } else { 0.0 };
         (cf, sp, mono, p.width.clamp(0.0, 2.0))
     }
