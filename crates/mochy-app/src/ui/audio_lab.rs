@@ -19,6 +19,9 @@ pub mod db;
 pub mod fx;
 #[path = "audio_lab_kit.rs"]
 pub mod kit;
+// ---- Audio Lab mixer (Android mixer pages) ----
+#[path = "audio_lab_mixer.rs"]
+pub mod mixer;
 #[path = "audio_lab_quality.rs"]
 pub mod quality;
 
@@ -85,6 +88,8 @@ pub enum LabTab {
     Effects,
     Headphones,
     Quality,
+    /// The mixer page, opened from its card on Audio FX.
+    Mixer,
 }
 
 impl LabTab {
@@ -94,6 +99,7 @@ impl LabTab {
             "effects" | "fx" => LabTab::Effects,
             "headphones" | "autoeq" => LabTab::Headphones,
             "quality" => LabTab::Quality,
+            "mixer" => LabTab::Mixer,
             _ => LabTab::Equalizer,
         }
     }
@@ -122,6 +128,7 @@ struct CurveCache {
 pub struct AudioLabView {
     tab: LabTab,
     fx: fx::FxState,
+    mixer: mixer::MixerView,
     db: db::DbState,
     follower: kit::LevelFollower,
     hub_gains: [f32; 3],
@@ -146,6 +153,7 @@ impl Default for AudioLabView {
         Self {
             tab: LabTab::from_env(),
             fx: Default::default(),
+            mixer: Default::default(),
             db: Default::default(),
             follower: Default::default(),
             hub_gains: [0.0; 3],
@@ -248,6 +256,15 @@ impl AudioLabView {
                 };
                 fx::page(ui, lab, &mut self.fx, &f);
                 crate::ui::pace::animate_after(ui.ctx(), std::time::Duration::from_millis(33));
+                if std::mem::take(&mut self.fx.open_mixer) {
+                    self.tab = LabTab::Mixer;
+                }
+            }
+            LabTab::Mixer => {
+                mixer::page(ui, &mut lab.mixer, &mut lab.mixer_presets, &mut self.mixer, accent);
+                if std::mem::take(&mut self.mixer.back) {
+                    self.tab = LabTab::Effects;
+                }
             }
             LabTab::Headphones => db::page(ui, &mut lab.eq, &mut self.db, accent),
             LabTab::Quality => quality::page(ui, accent),
@@ -311,13 +328,14 @@ impl AudioLabView {
         let wide = w >= 700.0;
         let big = if wide { vec2((w - gap) / 2.0, 128.0) } else { vec2(w, 120.0) };
         let small = if wide { vec2((w - gap) / 2.0, 64.0) } else { vec2(w, 64.0) };
-        let tab = self.tab;
+        // the mixer page lives under Audio FX
+        let tab = if self.tab == LabTab::Mixer { LabTab::Effects } else { self.tab };
         let mut cards = |ui: &mut Ui, which: LabTab| {
             let r = match which {
                 LabTab::Equalizer => kit::hub_card(ui, big, tr("Equalizer"), &eq_status, eq_on, tab == which, accent, |p, r| {
                     kit::eq_sketch(p, r, gains, eq_on, punch, t)
                 }),
-                LabTab::Effects => {
+                LabTab::Effects | LabTab::Mixer => {
                     kit::hub_card(ui, big, tr("Audio FX"), &fx_status, fx_on, tab == which, accent, |p, r| kit::fx_sketch(p, r, glow, t))
                 }
                 LabTab::Headphones => {
@@ -1141,6 +1159,15 @@ pub fn sanitize(lab: &mut AudioLab) {
     fin(&mut sp.crossfeed_feed_db, 1.0, 15.0, 4.5);
     fin(&mut sp.speaker_angle_deg, 5.0, 90.0, 30.0);
     fin(&mut sp.width, 0.0, 2.0, 1.0);
+    // ---- Audio Lab FX engine: mixer + reverb rooms ----
+    lab.mixer.sanitize();
+    let rv = &mut lab.reverb;
+    if !rv.space.is_empty() {
+        rv.space = mochy_audio::mixer::reverbs::space_info_ref().fit(&rv.space);
+    }
+    if !rv.progenitor.is_empty() {
+        rv.progenitor = mochy_audio::mixer::reverbs::progenitor_info_ref().fit(&rv.progenitor);
+    }
 }
 
 // ---------------------------------------------------------------------------
