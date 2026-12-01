@@ -52,6 +52,12 @@ impl EightDParams {
             width: 1.0,
             pre_delay_ms,
             low_cut_hz: 150.0,
+            // The classic Freeverb plays the 8D room. Filled in place (not
+            // `..Default::default()`, which allocates) since this can run on
+            // the audio thread; the Space/Progenitor knobs are unused here.
+            engine: mochy_core::settings::ReverbEngine::Classic,
+            space: [0.0; crate::mixer::reverbs::space_idx::COUNT],
+            progenitor: [0.0; crate::mixer::reverbs::prog_idx::COUNT],
         }
     }
 }

@@ -247,9 +247,9 @@ impl PlayerController {
         };
         // loudness as `on_prepared` sets it at load time
         let gain = if let Some(l) = loudness_db.filter(|_| self.cfg.normalization) {
-            NextGain { gain_db: Some(-l), peak: None, preamp_db: 0.0, use_file_tags: false }
+            NextGain { gain_db: Some(-l), peak: None, preamp_db: 0.0, use_file_tags: false, loudness: true }
         } else if self.cfg.replay_gain && song.is_local() {
-            NextGain { gain_db: None, peak: None, preamp_db: self.cfg.replay_gain_preamp, use_file_tags: true }
+            NextGain { gain_db: None, peak: None, preamp_db: self.cfg.replay_gain_preamp, use_file_tags: true, loudness: false }
         } else {
             NextGain::default()
         };

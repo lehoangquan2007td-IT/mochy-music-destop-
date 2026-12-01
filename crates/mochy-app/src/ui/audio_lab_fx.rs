@@ -4,7 +4,7 @@
 
 use egui::epaint::{CubicBezierShape, QuadraticBezierShape};
 use egui::{Align, Color32, CornerRadius, Layout, Painter, Pos2, Rect, RichText, Sense, Shape, Stroke, Ui, pos2, vec2};
-use mochy_core::settings::{AudioLab, ReverbSettings, REVERB_PRESETS};
+use mochy_core::settings::{AudioLab, ReverbEngine, ReverbSettings, REVERB_PRESETS};
 
 use super::kit::{self, BLUE, CardStack, LevelFollower, PINK, alpha, white};
 use super::{chip, percent_row, section_label, segmented, slider_row, theme, toggle, toggle_row};
@@ -21,6 +21,8 @@ pub struct FxState {
     stack_bars: Vec<f32>,
     /// Spatial mode remembered while spatial is off (false = crossfeed).
     speakers_mode: bool,
+    /// The mixer card asked for the mixer page.
+    pub open_mixer: bool,
 }
 
 /// An effect that's on, for the header cards and the hub status line.
@@ -56,6 +58,9 @@ pub fn active_effects(lab: &AudioLab) -> Vec<&'static str> {
     }
     if lab.liveprog.enabled && !lab.liveprog.script.trim().is_empty() {
         v.push("Liveprog");
+    }
+    if lab.mixer.enabled {
+        v.push("Mixer");
     }
     v
 }
@@ -105,6 +110,8 @@ pub fn page(ui: &mut Ui, lab: &mut AudioLab, st: &mut FxState, f: &Frame) {
             loudness_card(&mut cols[1], lab, st, f);
             speed_card(&mut cols[1], lab, st, f);
             volume_card(&mut cols[1], lab, f);
+            // ---- Audio Lab mixer card ----
+            st.open_mixer |= super::mixer::mixer_card(&mut cols[1], &mut lab.mixer, f.accent);
         });
     } else {
         reverb_card(ui, lab, st, f);
@@ -113,6 +120,7 @@ pub fn page(ui: &mut Ui, lab: &mut AudioLab, st: &mut FxState, f: &Frame) {
         mono_card(ui, lab, f);
         speed_card(ui, lab, st, f);
         volume_card(ui, lab, f);
+        st.open_mixer |= super::mixer::mixer_card(ui, &mut lab.mixer, f.accent);
     }
 }
 
@@ -144,7 +152,7 @@ fn folded(ui: &mut Ui, id: &str, expanded: bool, add: impl FnOnce(&mut Ui)) {
     }
 }
 
-fn panel(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+pub(super) fn panel(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     egui::Frame::new().fill(theme::ROW).corner_radius(CornerRadius::same(14)).inner_margin(egui::Margin::same(12)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         add(ui);
@@ -209,10 +217,39 @@ fn reverb_name(id: &str) -> &'static str {
     })
 }
 
+/// What the room picture shows for the Space / Progenitor rooms, in the
+/// classic room's terms (size, damping, wet).
+fn picture_settings(rv: &ReverbSettings) -> ReverbSettings {
+    use mochy_audio::mixer::reverbs::{prog_idx, progenitor_info_ref, space_idx, space_info_ref};
+    match rv.engine {
+        ReverbEngine::Classic => rv.clone(),
+        ReverbEngine::Space => {
+            let v = space_info_ref().fit(&rv.space);
+            ReverbSettings {
+                room_size: (v[space_idx::SIZE] / 100.0 * 0.6 + (v[space_idx::DECAY] / 8.0).min(0.4)).clamp(0.0, 1.0),
+                damping: (1.0 - v[space_idx::TREBLE_MUL] / 1.2).clamp(0.0, 1.0),
+                wet: (v[space_idx::MIX] / 50.0).clamp(0.0, 1.0),
+                mix: 1.0,
+                ..rv.clone()
+            }
+        }
+        ReverbEngine::Progenitor => {
+            let v = progenitor_info_ref().fit(&rv.progenitor);
+            ReverbSettings {
+                room_size: (v[prog_idx::RT60] / 6.0).clamp(0.0, 1.0),
+                damping: (1.0 - (v[prog_idx::DAMP_LPF] - 1000.0) / 19000.0).clamp(0.0, 1.0),
+                wet: 10f32.powf(v[prog_idx::WET] / 20.0).clamp(0.0, 1.0),
+                mix: 1.0,
+                ..rv.clone()
+            }
+        }
+    }
+}
+
 fn reverb_card(ui: &mut Ui, lab: &mut AudioLab, st: &mut FxState, f: &Frame) {
     let on = ui.ctx().animate_bool_with_time(ui.scope_id().with("rv_on"), lab.reverb.enabled, 0.4);
-    let room = ui.ctx().animate_value_with_time(ui.scope_id().with("rv_room"), lab.reverb.room_size, 0.5);
-    let rv_copy = lab.reverb.clone();
+    let rv_copy = picture_settings(&lab.reverb);
+    let room = ui.ctx().animate_value_with_time(ui.scope_id().with("rv_room"), rv_copy.room_size, 0.5);
     let accent = f.accent;
     effect_card(
         ui,
@@ -221,6 +258,28 @@ fn reverb_card(ui: &mut Ui, lab: &mut AudioLab, st: &mut FxState, f: &Frame) {
             toggle_row(ui, tr("Reverb"), Some(tr("Put the music in a room")), &mut lab.reverb.enabled, accent);
             folded(ui, "reverb", lab.reverb.enabled, |ui| {
                 let rv = &mut lab.reverb;
+                // ---- reverb engines: the classic room, Space or Progenitor 2 ----
+                let engines = [tr("Classic"), tr("Space"), tr("Progenitor")];
+                let sel = match rv.engine {
+                    ReverbEngine::Classic => 0,
+                    ReverbEngine::Space => 1,
+                    ReverbEngine::Progenitor => 2,
+                };
+                if let Some(i) = segmented(ui, &engines, sel) {
+                    rv.engine = [ReverbEngine::Classic, ReverbEngine::Space, ReverbEngine::Progenitor][i];
+                }
+                if rv.engine != ReverbEngine::Classic {
+                    let (kind, values) = match rv.engine {
+                        ReverbEngine::Space => (mochy_audio::mixer::reverbs::space_info_ref(), &mut rv.space),
+                        _ => (mochy_audio::mixer::reverbs::progenitor_info_ref(), &mut rv.progenitor),
+                    };
+                    note(ui, tr(kind.description));
+                    let mut v = kind.fit(values);
+                    if super::mixer::effect_controls(ui, kind, &mut v, accent) {
+                        *values = v;
+                    }
+                    return;
+                }
                 let mut items: Vec<(&str, &str)> = REVERB_PRESETS.iter().map(|p| (p.0, reverb_name(p.0))).collect();
                 let custom = !REVERB_PRESETS.iter().any(|p| p.0 == rv.preset_id);
                 if custom {
@@ -230,7 +289,7 @@ fn reverb_card(ui: &mut Ui, lab: &mut AudioLab, st: &mut FxState, f: &Frame) {
                 if let Some(id) = chips(ui, &items, Some(&sel), accent)
                     && let Some(s) = ReverbSettings::from_preset(&id, rv.enabled)
                 {
-                    *rv = s;
+                    *rv = ReverbSettings { engine: rv.engine, space: std::mem::take(&mut rv.space), progenitor: std::mem::take(&mut rv.progenitor), ..s };
                 }
                 let before = rv.clone();
                 panel(ui, |ui| {

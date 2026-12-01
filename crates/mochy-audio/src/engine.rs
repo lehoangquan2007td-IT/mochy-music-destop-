@@ -14,7 +14,7 @@ use mochy_core::settings::{ReverbSettings, SpatialSettings};
 
 use crate::decoder::{DecCmd, DecoderStart, RateParams, TrackShared, run_decoder};
 use crate::dsp::chain::ParamMsg;
-use crate::dsp::{ChainParams, EqDesign, LoudnessParams, ReverbParams, SpatialParams, replay_gain_factor, volume_curve_gain};
+use crate::dsp::{ChainParams, EqDesign, LoudnessParams, ReverbParams, SpatialParams, replay_gain_factor, track_level_factor, volume_curve_gain};
 use crate::output::{Link, Output, open_output};
 use crate::spectrum::SpectrumAnalyzer;
 use crate::{Command, Event, TrackInfo, TrackSource};
@@ -69,6 +69,8 @@ struct Engine {
     rg_peak: Option<f32>,
     rg_preamp: f32,
     rg_explicit: bool,
+    /// `rg_gain` is a per-song loudness level (`SetTrackLevel`), not ReplayGain.
+    rg_loudness: bool,
     speed: f32,
     semitones: f32,
     preserve_pitch: bool,
@@ -119,6 +121,7 @@ pub(crate) fn run(rx: Receiver<Command>, events: Sender<Event>, spectrum: Arc<Mu
         rg_peak: None,
         rg_preamp: 3.0,
         rg_explicit: false,
+        rg_loudness: false,
         speed: 1.0,
         semitones: 0.0,
         preserve_pitch: false,
@@ -175,7 +178,11 @@ impl Engine {
         let (enabled, exp, limit) = self.curve;
         let v = self.volume.clamp(0.0, 1.0);
         let vol = if enabled { volume_curve_gain(v, exp, limit) } else { v };
-        let rg = self.rg_gain.map_or(1.0, |g| replay_gain_factor(g, self.rg_peak, self.rg_preamp));
+        let rg = if self.rg_loudness {
+            self.rg_gain.map_or(1.0, track_level_factor)
+        } else {
+            self.rg_gain.map_or(1.0, |g| replay_gain_factor(g, self.rg_peak, self.rg_preamp))
+        };
         vol * rg
     }
 
@@ -337,6 +344,7 @@ impl Engine {
         self.rg_gain = info.replay_gain_db;
         self.rg_peak = info.replay_peak;
         self.rg_explicit = info.replay_gain_db.is_some();
+        self.rg_loudness = false;
         self.send_gain();
         if let Some(a) = &mut self.analyzer {
             a.clear();
@@ -495,6 +503,15 @@ impl Engine {
                 self.rg_peak = peak;
                 self.rg_preamp = if preamp_db.is_finite() { preamp_db } else { 0.0 };
                 self.rg_explicit = true;
+                self.rg_loudness = false;
+                self.send_gain();
+            }
+            Command::SetTrackLevel { gain_db } => {
+                self.rg_gain = gain_db.filter(|g| g.is_finite());
+                self.rg_peak = None;
+                self.rg_preamp = 0.0;
+                self.rg_explicit = true;
+                self.rg_loudness = true;
                 self.send_gain();
             }
             Command::SetReverb { reverb } => {

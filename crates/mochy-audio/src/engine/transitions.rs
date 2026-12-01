@@ -13,7 +13,7 @@ use crate::crossmix::planner::{MAX_LEAD_MS, Plan, TrackInput, plan_from};
 use crate::crossmix::worker::{LOCAL_HEAD_SECS, REMOTE_HEAD_SECS, REMOTE_TAIL_SECS, Span};
 use crate::decoder::{DecCmd, DecodeSession, SourceInfo, TrackShared};
 use crate::dsp::chain::ParamMsg;
-use crate::dsp::{replay_gain_factor, volume_curve_gain};
+use crate::dsp::{replay_gain_factor, track_level_factor, volume_curve_gain};
 use crate::mix::{MixOrder, NextLane};
 use crate::transition::{HandoverOverride, NextGain, NextTrack, SongTuning, TransitionConfig, TransitionKind};
 use crate::{Event, TrackInfo, TrackSource};
@@ -113,6 +113,11 @@ fn rg_factor(gain: Option<f32>, peak: Option<f32>, preamp: f32) -> f32 {
     gain.map_or(1.0, |g| replay_gain_factor(g, peak, preamp))
 }
 
+/// A track's own level: its loudness value evened out, or its ReplayGain.
+fn level_factor(gain: Option<f32>, peak: Option<f32>, preamp: f32, loudness: bool) -> f32 {
+    if loudness { gain.map_or(1.0, track_level_factor) } else { rg_factor(gain, peak, preamp) }
+}
+
 impl Engine {
     fn fade_level(&self) -> f32 {
         self.out.as_ref().map_or(1.0, |o| f32::from_bits(o.link.fade_level.load(Ordering::Relaxed)))
@@ -139,7 +144,7 @@ impl Engine {
     }
 
     fn current_rg_factor(&self) -> f32 {
-        rg_factor(self.rg_gain, self.rg_peak, self.rg_preamp)
+        level_factor(self.rg_gain, self.rg_peak, self.rg_preamp, self.rg_loudness)
     }
 
     /// What the play button should show: a pause fading out is a pause.
@@ -420,7 +425,7 @@ impl Engine {
                         }
                         let info = session.info.clone();
                         let (g, p, pre) = next_rg(&gain, Some(&info));
-                        let rg_ratio = rg_factor(g, p, pre) / cur_factor;
+                        let rg_ratio = level_factor(g, p, pre, gain.is_loudness()) / cur_factor;
                         *shared.info.lock().unwrap_or_else(|e| e.into_inner()) = Some(info);
                         shared.opened.store(true, Ordering::Release);
                         let lane = NextLane { session, shared: shared.clone(), token, rate, rg_ratio, allow_mix };
@@ -492,7 +497,7 @@ impl Engine {
         let Some(at) = n.gain_at else { return };
         let info = n.shared.info.lock().ok().and_then(|i| i.clone());
         let (g, p, pre) = next_rg(&n.gain, info.as_ref());
-        let gain = self.volume_part() * rg_factor(g, p, pre);
+        let gain = self.volume_part() * level_factor(g, p, pre, n.gain.is_loudness());
         self.send_param(ParamMsg::GainAt { at, gain });
     }
 
@@ -525,6 +530,7 @@ impl Engine {
         self.rg_peak = p;
         self.rg_preamp = pre;
         self.rg_explicit = true;
+        self.rg_loudness = slot.gain.is_loudness();
         if slot.gain_at.is_none() {
             self.send_gain();
         }
