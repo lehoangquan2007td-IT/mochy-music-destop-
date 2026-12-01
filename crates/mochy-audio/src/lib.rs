@@ -40,6 +40,8 @@ mod spectrum;
 pub mod crossmix;
 pub mod dsp;
 pub mod http_source;
+// ---- Audio Lab mixer + FX engine (Android cpp/fx) ----
+pub mod mixer;
 pub mod output_info;
 pub mod silence;
 pub mod transition;
@@ -98,6 +100,11 @@ pub enum Command {
     /// ReplayGain for the current track: gain in dB + peak (None = bypass)
     /// and the preamp (kept across tracks).
     SetReplayGain { gain_db: Option<f32>, peak: Option<f32>, preamp_db: f32 },
+    /// Per-song loudness level for the current track (YouTube loudness, dB
+    /// to the target; `None` = bypass): loud songs are turned down to −15 dB,
+    /// quiet ones lifted by up to +3 dB under a peak guard (Android
+    /// `TrackLevel`). Replaces any ReplayGain for the track.
+    SetTrackLevel { gain_db: Option<f32> },
     /// Pitch shift in semitones; `preserve_pitch` = time-stretch speed without
     /// changing pitch (spec §4.7). Semitones apply only when preserving.
     SetPitch { semitones: f32, preserve_pitch: bool },

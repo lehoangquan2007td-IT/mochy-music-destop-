@@ -32,6 +32,13 @@ pub struct ReverbParams {
     pub width: f32,
     pub pre_delay_ms: f32,
     pub low_cut_hz: f32,
+    // ---- reverb engines (Android fx/reverb: Space, Progenitor 2) ----
+    /// Which room runs; the Freeverb here only when `Classic`.
+    pub engine: mochy_core::settings::ReverbEngine,
+    /// Space knobs in the effect's order, fitted to its ranges.
+    pub space: [f32; crate::mixer::reverbs::space_idx::COUNT],
+    /// Progenitor 2 knobs in the effect's order, fitted to its ranges.
+    pub progenitor: [f32; crate::mixer::reverbs::prog_idx::COUNT],
 }
 
 impl Default for ReverbParams {
@@ -52,7 +59,15 @@ impl ReverbParams {
             width: s.width,
             pre_delay_ms: s.pre_delay_ms,
             low_cut_hz: s.low_cut_hz,
+            engine: s.engine,
+            space: super::reverb_engines::fitted(crate::mixer::reverbs::space_info_ref(), &s.space),
+            progenitor: super::reverb_engines::fitted(crate::mixer::reverbs::progenitor_info_ref(), &s.progenitor),
         }
+    }
+
+    /// What the classic Freeverb sees: on only while it is the chosen engine.
+    pub fn classic(&self) -> Self {
+        ReverbParams { enabled: self.enabled && self.engine == mochy_core::settings::ReverbEngine::Classic, ..*self }
     }
 }
 

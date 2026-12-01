@@ -11,16 +11,19 @@ mod limiter;
 mod loudness;
 mod resampler;
 mod reverb;
+// ---- Audio Lab FX engine: Space / Progenitor rooms for the reverb card ----
+mod reverb_engines;
 pub(crate) mod spatial;
 mod stretch;
 
 pub use biquad::{Biquad, EqDesign, EqProcessor};
 pub use chain::{ChainParams, LoudnessParams, OutputChain};
 pub use fade::Fader;
-pub use gain::{parse_replay_gain_number, replay_gain_factor, volume_curve_gain};
+pub use gain::{parse_replay_gain_number, replay_gain_factor, track_level_factor, volume_curve_gain};
 pub use limiter::PeakLimiter;
 pub use loudness::LoudnessProcessor;
 pub use resampler::SincResampler;
 pub use reverb::{Reverb, ReverbParams};
+pub use reverb_engines::ReverbEngines;
 pub use spatial::{Spatial, SpatialParams};
 pub use stretch::TimeStretch;

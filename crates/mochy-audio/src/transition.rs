@@ -143,6 +143,16 @@ pub struct NextGain {
     pub preamp_db: f32,
     /// Use the file's REPLAYGAIN tags when `gain_db` is `None`.
     pub use_file_tags: bool,
+    /// `gain_db` is the stream's loudness level (YouTube), evened out per
+    /// song like `SetTrackLevel`: may lift a quiet song by up to +3 dB.
+    pub loudness: bool,
+}
+
+impl NextGain {
+    /// The gain is a loudness level to even out (not ReplayGain).
+    pub fn is_loudness(&self) -> bool {
+        self.loudness && self.gain_db.is_some()
+    }
 }
 
 /// A track the engine may run into at the end of the current one.

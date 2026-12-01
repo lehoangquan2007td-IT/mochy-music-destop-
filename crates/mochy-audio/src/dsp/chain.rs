@@ -1,14 +1,18 @@
 //! The fixed-rate FX chain run in the output callback (spec §4.6 order):
-//! EQ cascade (crossfaded designs) → PeakLimiter (always on) → Reverb →
-//! Spatial → Loudness → ReplayGain·VolumeCurve gain (ramped). Stereo
-//! interleaved f32, allocation-free after construction, every parameter
-//! live-updatable without clicks.
+//! EQ cascade (crossfaded designs) → PeakLimiter (always on) → Mixer
+//! (Audio Lab buses/effects, off = free) → Reverb (classic Freeverb, or the
+//! Space / Progenitor rooms) → Spatial → Loudness → ReplayGain·VolumeCurve
+//! gain (ramped) → boost guard (only while a quiet song is lifted past
+//! unity). Stereo interleaved f32, allocation-free after construction, every
+//! parameter live-updatable without clicks.
 
 use super::biquad::{EqDesign, EqProcessor};
 use super::limiter::PeakLimiter;
 use super::loudness::LoudnessProcessor;
 use super::reverb::{Reverb, ReverbParams};
+use super::reverb_engines::ReverbEngines;
 use super::spatial::{Spatial, SpatialParams};
+use crate::mixer::MixerStage;
 
 /// Loudness processor parameters.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -68,6 +72,10 @@ pub(crate) enum ParamMsg {
 }
 
 const GAIN_RAMP_SECONDS: f32 = 0.02;
+// ---- per-song loudness boost guard (Android TrackLevel / LoudnessAudioProcessor) ----
+/// Peaks a lifted song may reach (−0.5 dBFS).
+const BOOST_CEILING: f32 = 0.944;
+const BOOST_RELEASE_SECONDS: f32 = 0.08;
 
 pub struct OutputChain {
     sample_rate: u32,
@@ -79,6 +87,11 @@ pub struct OutputChain {
     gain: f32,
     gain_target: f32,
     gain_step: f32,
+    // ---- Audio Lab FX engine ----
+    mixer: MixerStage,
+    reverb_engines: ReverbEngines,
+    boost_guard: f32,
+    boost_release: f32,
 }
 
 impl OutputChain {
@@ -90,12 +103,16 @@ impl OutputChain {
             sample_rate,
             eq: EqProcessor::new(sample_rate, p.eq),
             limiter: PeakLimiter::with_channels(sample_rate, 2),
-            reverb: Reverb::new(sample_rate, p.reverb),
+            reverb: Reverb::new(sample_rate, p.reverb.classic()),
             spatial: Spatial::new(sample_rate, p.spatial),
             loudness,
             gain: p.gain,
             gain_target: p.gain,
             gain_step: 0.0,
+            mixer: MixerStage::new(sample_rate),
+            reverb_engines: ReverbEngines::new(sample_rate, p.reverb),
+            boost_guard: 1.0,
+            boost_release: 1.0 - (-1.0 / (BOOST_RELEASE_SECONDS * sample_rate.max(1) as f32)).exp(),
         }
     }
 
@@ -108,7 +125,8 @@ impl OutputChain {
     }
 
     pub fn set_reverb(&mut self, p: ReverbParams) {
-        self.reverb.set_params(p);
+        self.reverb.set_params(p.classic());
+        self.reverb_engines.set_params(p);
     }
 
     pub fn set_spatial(&mut self, p: SpatialParams) {
@@ -141,7 +159,7 @@ impl OutputChain {
 
     /// Frames of delay the chain adds (the limiter's lookahead).
     pub fn latency_frames(&self) -> usize {
-        self.limiter.latency_frames()
+        self.limiter.latency_frames() + self.mixer.latency_frames()
     }
 
     /// Loudness meter (dB ≤ 0).
@@ -156,13 +174,18 @@ impl OutputChain {
         self.reverb.reset();
         self.spatial.reset();
         self.loudness.reset();
+        self.mixer.reset();
+        self.reverb_engines.reset();
+        self.boost_guard = 1.0;
     }
 
     /// Process stereo interleaved samples in place.
     pub fn process(&mut self, buf: &mut [f32]) {
         self.eq.process(buf);
         self.limiter.process(buf, 2);
+        self.mixer.process(buf);
         self.reverb.process(buf);
+        self.reverb_engines.process(buf);
         self.spatial.process(buf);
         self.loudness.process(buf);
         if self.gain == self.gain_target {
@@ -179,6 +202,23 @@ impl OutputChain {
                 };
                 frame[0] *= self.gain;
                 frame[1] *= self.gain;
+            }
+        }
+        // a quiet song lifted past unity (per-song loudness) is held under the
+        // ceiling instead of clipping; at or below unity this costs nothing
+        if self.gain > 1.0 || self.gain_target > 1.0 || self.boost_guard < 1.0 {
+            for frame in buf.as_chunks_mut::<2>().0 {
+                let peak = frame[0].abs().max(frame[1].abs()) * self.boost_guard;
+                self.boost_guard = if peak > BOOST_CEILING {
+                    self.boost_guard * BOOST_CEILING / peak
+                } else {
+                    (self.boost_guard + (1.0 - self.boost_guard) * self.boost_release).min(1.0)
+                };
+                if 1.0 - self.boost_guard < 1e-6 {
+                    self.boost_guard = 1.0;
+                }
+                frame[0] *= self.boost_guard;
+                frame[1] *= self.boost_guard;
             }
         }
         for s in buf.iter_mut() {

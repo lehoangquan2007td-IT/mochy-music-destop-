@@ -511,7 +511,12 @@ impl PlayerController {
                     (None, None, 0.0)
                 };
                 self.applied_gain_db = gain_db;
-                self.send(Command::SetReplayGain { gain_db, peak, preamp_db: preamp });
+                // ---- per-song loudness level (Android TrackLevel): a stream's loudness is evened out, not ReplayGain ----
+                if p.loudness_db.is_some() && self.cfg.normalization {
+                    self.send(Command::SetTrackLevel { gain_db });
+                } else {
+                    self.send(Command::SetReplayGain { gain_db, peak, preamp_db: preamp });
+                }
                 let mut info = p.info;
                 if !self.cfg.replay_gain {
                     info.replay_gain_db = None;
@@ -933,6 +938,8 @@ pub fn apply_audio_lab(engine: &EngineHandle, lab: &AudioLab) {
     engine.send(Command::SetPitch { semitones: lab.pitch_semitones, preserve_pitch: lab.preserve_pitch });
     engine.send(Command::SetReverb { reverb: lab.reverb.clone() });
     engine.send(Command::SetSpatial { spatial: lab.spatial.clone() });
+    // ---- Audio Lab mixer (shared hub; knob moves don't rebuild) ----
+    mochy_audio::mixer::apply(&lab.mixer);
 }
 
 /// A song title reduced to what identifies the song: lowercase, without
