@@ -234,20 +234,20 @@ fn real_typed_play_times_do_not_break_stats() {
     let db = t.db();
     db.upsert_song(&song("r", "Real", &[("UC_r", "Ray")], Some(("MPRE_r", "R")))).unwrap();
     db.with_connection(|c| {
-        c.execute("INSERT INTO event (songId, timestamp, playTime) VALUES ('r', ?1, 1500.5)", [T0])?;
+        c.execute("INSERT INTO event (songId, timestamp, playTime) VALUES ('r', ?1, 45000.5)", [T0])?;
         // A corrupt, saturated value is ignored instead of overflowing the sums.
         c.execute("INSERT INTO event (songId, timestamp, playTime) VALUES ('r', ?1, 9.223372036854776e18)", [T0 + 1])?;
-        c.execute("UPDATE song SET totalPlayTime = 1500.5, inLibrary = 1 WHERE id = 'r'", [])
+        c.execute("UPDATE song SET totalPlayTime = 45000.5, inLibrary = 1 WHERE id = 'r'", [])
     })
     .unwrap();
     let (from, to) = (T0 - DAY, T0 + DAY);
-    assert_eq!(db.stats_summary(from, to).unwrap().total_ms, 1500);
-    assert_eq!(db.top_songs_between(from, to, 5).unwrap()[0].ms, 1500);
-    assert_eq!(db.top_artists_between(from, to, 5).unwrap()[0].ms, 1500);
-    assert_eq!(db.top_albums_between(from, to, 5).unwrap()[0].ms, 1500);
-    assert_eq!(db.listening_buckets(from, to).unwrap().by_hour.iter().sum::<i64>(), 1500);
+    assert_eq!(db.stats_summary(from, to).unwrap().total_ms, 45000);
+    assert_eq!(db.top_songs_between(from, to, 5).unwrap()[0].ms, 45000);
+    assert_eq!(db.top_artists_between(from, to, 5).unwrap()[0].ms, 45000);
+    assert_eq!(db.top_albums_between(from, to, 5).unwrap()[0].ms, 45000);
+    assert_eq!(db.listening_buckets(from, to).unwrap().by_hour.iter().sum::<i64>(), 45000);
     let h = db.history_events(5).unwrap();
-    assert_eq!((h[0].play_time_ms, h[1].play_time_ms), (0, 1500), "corrupt play counts as 0");
+    assert_eq!((h[0].play_time_ms, h[1].play_time_ms), (0, 45000), "corrupt play counts as 0");
     assert!(!db.library_album_entries().unwrap().is_empty());
     assert!(!db.library_artist_entries().unwrap().is_empty());
 }
@@ -273,4 +273,64 @@ fn legacy_real_columns_are_converted_only_once() {
         assert_eq!(db.stats_summary(0, i64::MAX).unwrap().total_ms, 30_500);
         assert_eq!(db.get_song("x").unwrap().unwrap().total_play_time, 30.5);
     }
+}
+
+#[test]
+fn only_heard_listens_count_as_plays() {
+    // Android a4073556: a short listen stays in the history and its time is
+    // listening time, but it isn't a play.
+    let t = TempDir::new("counted");
+    let db = t.db();
+    let long = song("l", "Long", &[("UC_l", "Lia")], Some(("MPRE_l", "L")));
+    // 40 s song: half of it (20 s) is enough.
+    let short = Song { duration_secs: Some(40.0), ..song("s", "Short", &[("UC_s", "Sam")], Some(("MPRE_s", "S"))) };
+    let skipped = song("k", "Skipped", &[("UC_k", "Kai")], Some(("MPRE_k", "K")));
+    for s in [&long, &short, &skipped] {
+        db.upsert_song(s).unwrap();
+    }
+    db.record_play_at("l", 31.0, T0 + HOUR).unwrap();
+    db.record_play_at("l", 12.0, T0 + 2 * HOUR).unwrap();
+    db.record_play_at("s", 21.0, T0 + 3 * HOUR).unwrap();
+    db.record_play_at("k", 8.0, T0 + 4 * HOUR).unwrap();
+    let (from, to) = (T0, T0 + DAY);
+
+    let sum = db.stats_summary(from, to).unwrap();
+    assert_eq!(sum.total_ms, (31 + 12 + 21 + 8) * 1000, "every heard second is listening time");
+    assert_eq!(sum.plays, 2);
+    assert_eq!(sum.songs, 2);
+    assert_eq!(sum.artists, 2);
+    assert_eq!(sum.albums, 2);
+
+    let top = db.top_songs_between(from, to, 10).unwrap();
+    let ids: Vec<&str> = top.iter().map(|s| s.song.id.as_str()).collect();
+    assert_eq!(ids, ["l", "s"], "a song that was only skipped isn't a top song");
+    assert_eq!((top[0].plays, top[0].ms), (1, 43_000));
+    assert!(db.top_artists_between(from, to, 10).unwrap().iter().all(|a| a.artist.name != "Kai"));
+    assert!(db.top_albums_between(from, to, 10).unwrap().iter().all(|a| a.album.id != "MPRE_k"));
+
+    // Play counts (Most played) follow the same rule; the history keeps all.
+    assert_eq!(db.play_count("l").unwrap(), 1);
+    assert_eq!(db.play_count("s").unwrap(), 1);
+    assert_eq!(db.play_count("k").unwrap(), 0);
+    assert_eq!(db.history_events(10).unwrap().len(), 4);
+
+    assert!(mochy_storage::is_counted_play(30_000, 200));
+    assert!(!mochy_storage::is_counted_play(29_999, 200));
+    assert!(mochy_storage::is_counted_play(20_000, 40));
+    assert!(mochy_storage::is_counted_play(30_000, 0), "unknown length: 30 s");
+    assert!(!mochy_storage::is_counted_play(-5, 0));
+}
+
+#[test]
+fn playlist_added_order_survives_reordering() {
+    let t = TempDir::new("added");
+    let db = t.db();
+    let pl = db.create_playlist("P").unwrap();
+    for id in ["x", "y", "z"] {
+        db.add_to_playlist(&pl, &song(id, id, &[("UC_a", "A")], None), None).unwrap();
+    }
+    db.move_playlist_song(&pl, 2, 0).unwrap();
+    let custom: Vec<String> = db.playlist_songs(&pl).unwrap().into_iter().map(|s| s.id).collect();
+    assert_eq!(custom, ["z", "x", "y"]);
+    assert_eq!(db.playlist_added_order(&pl).unwrap(), ["x", "y", "z"]);
 }

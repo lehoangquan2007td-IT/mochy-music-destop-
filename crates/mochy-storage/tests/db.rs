@@ -304,9 +304,9 @@ fn history_and_most_played() {
     for id in ["h1", "h2", "h3"] {
         db.upsert_song(&song(id, id, "A")).unwrap();
     }
-    db.record_play("h1", 10.0).unwrap();
-    db.record_play("h2", 20.0).unwrap();
-    db.record_play("h1", 15.5).unwrap();
+    db.record_play("h1", 40.0).unwrap();
+    db.record_play("h2", 35.0).unwrap();
+    db.record_play("h1", 31.5).unwrap();
     db.record_play("h3", 5.0).unwrap();
     db.record_play("h1", 1.0).unwrap();
     db.record_play("h2", 1.0).unwrap();
@@ -315,13 +315,15 @@ fn history_and_most_played() {
     assert_eq!(recent, ["h2", "h1", "h3"], "distinct, latest first");
     assert_eq!(db.recent_history(2).unwrap().len(), 2);
 
+    // Only listens of 30 s+ (or half a short song) count as plays.
     let most: Vec<String> = db.most_played(10).unwrap().into_iter().map(|s| s.id).collect();
-    assert_eq!(most, ["h1", "h2", "h3"]);
-    assert_eq!(db.play_count("h1").unwrap(), 3);
+    assert_eq!(most, ["h1", "h2"]);
+    assert_eq!(db.play_count("h1").unwrap(), 2);
+    assert_eq!(db.play_count("h3").unwrap(), 0);
     let h1 = db.get_song("h1").unwrap().unwrap();
-    assert!((h1.total_play_time - 26.5).abs() < 1e-9, "{}", h1.total_play_time);
+    assert!((h1.total_play_time - 72.5).abs() < 1e-9, "{}", h1.total_play_time);
     let ms: i64 = db.with_connection(|c| c.query_row("SELECT totalPlayTime FROM song WHERE id='h1'", [], |r| r.get(0))).unwrap();
-    assert_eq!(ms, 26_500, "stored in milliseconds like Room");
+    assert_eq!(ms, 72_500, "stored in milliseconds like Room");
     let events: i64 = db.with_connection(|c| c.query_row("SELECT COUNT(*) FROM event", [], |r| r.get(0))).unwrap();
     assert_eq!(events, 6);
     assert!(db.record_play("unknown", 1.0).is_err());
