@@ -451,6 +451,28 @@ pub struct AppSettings {
     #[serde(default)]
     pub backup: crate::backup_settings::BackupSettings,
     // --- end backups ---
+    // ---- UI agent: fonts + first-run setup ---------------------------------
+    /// App fonts per role (Settings → Font; Android font customizer).
+    #[serde(default)]
+    pub fonts: crate::fonts::FontSettings,
+    /// First-run setup (onboarding). Missing in old files = already done.
+    #[serde(default)]
+    pub onboarding: OnboardingSettings,
+}
+
+/// First-run setup state. `Default` is "done" so existing users (whose
+/// settings.json predates the flag) never see it; the app clears it when it
+/// starts without a settings file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OnboardingSettings {
+    pub completed: bool,
+}
+
+impl Default for OnboardingSettings {
+    fn default() -> Self {
+        Self { completed: true }
+    }
 }
 
 /// Settings → Updates.
@@ -615,5 +637,15 @@ mod tests {
         assert!(s.playback.autoplay);
         let s: AppSettings = serde_json::from_str(r#"{"playback": {"autoplay": false}}"#).unwrap();
         assert!(!s.playback.autoplay);
+    }
+
+    // ---- UI agent: onboarding flag ----
+    #[test]
+    fn existing_settings_files_skip_onboarding() {
+        let s: AppSettings = serde_json::from_str(r#"{"misc": {"persistent_queue": false}}"#).unwrap();
+        assert!(s.onboarding.completed);
+        assert!(AppSettings::default().onboarding.completed);
+        let s: AppSettings = serde_json::from_str(r#"{"onboarding": {"completed": false}}"#).unwrap();
+        assert!(!s.onboarding.completed);
     }
 }

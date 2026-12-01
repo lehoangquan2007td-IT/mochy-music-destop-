@@ -21,5 +21,7 @@ pub mod mixit;
 // Audio Lab: 3D Sims (Stage), 8D audio, Liveprog
 pub mod lab_extras;
 pub mod stage;
+// ---- UI agent: custom fonts (Android AppFonts) ----
+pub mod fonts;
 
 pub use error::{CoreError, Result};

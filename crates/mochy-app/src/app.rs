@@ -36,13 +36,16 @@ const TOAST_SECS: f32 = 4.0;
 
 pub fn run(rt: tokio::runtime::Handle, instance: Option<crate::tray::Instance>) -> eframe::Result {
     let store = SettingsStore::open_default();
-    let settings = match store.load() {
+    // UI agent: no settings file yet = first run (shows the setup once).
+    let first_run = !store.path().exists();
+    let mut settings = match store.load() {
         Ok(s) => s,
         Err(e) => {
             tracing::warn!("settings load failed ({e}); using defaults");
             AppSettings::default()
         }
     };
+    crate::ui::onboarding::init(&mut settings, first_run);
     let mut vp = egui::ViewportBuilder::default()
         .with_title("Mochy Music")
         .with_app_id("mochy-music")
@@ -164,6 +167,9 @@ impl MochyApp {
         let (bus, rx) = Bus::new();
         bus.set_ctx(ctx.clone());
 
+        // UI agent: custom fonts (recover missing imports) before the theme installs them.
+        let mut settings = settings;
+        crate::ui::fonts::init(&mut settings.fonts);
         let accent = initial_accent(&settings);
         theme::apply(&ctx, accent, settings.appearance.pure_black);
 
@@ -1992,6 +1998,7 @@ impl eframe::App for MochyApp {
         self.shortcuts(&ctx);
         self.window_housekeeping(&ctx);
         self.theme_housekeeping(&ctx);
+        crate::ui::fonts::sync(&ctx, &mut self.settings.fonts); // UI agent: custom fonts
         crate::ui::transitions_ui::set_snapshot(self.player.transition_snapshot(&self.settings));
         self.draw(ui);
         self.handle_dialog(&ctx);
@@ -2006,6 +2013,11 @@ impl eframe::App for MochyApp {
                     self.player.seek_when_started(at_secs);
                 }
             }
+        }
+        // UI agent: first-run setup (only until finished or skipped).
+        if let Some(crate::ui::onboarding::SetupEvent::OpenSettings(q)) = crate::ui::onboarding::show(&ctx, &mut self.settings) {
+            self.nav.go(Route::Settings);
+            crate::ui::settings_search::set_query(&ctx, q);
         }
         // Song editing (songedit): edit window, then refresh what an edit touched.
         crate::songedit::ui::show(&ctx, &self.svc, &mut self.images);

@@ -9,15 +9,9 @@ use mochy_core::settings::AppSettings;
 use crate::ui::i18n::tr;
 use crate::widgets::{self, TEXT, TEXT_DIM};
 
+/// A settings group, filtered by the settings search.
 fn group(ui: &mut Ui, title: &str, body: impl FnOnce(&mut Ui)) {
-    ui.add_space(10.0);
-    ui.label(RichText::new(title).size(18.0).strong().color(TEXT));
-    ui.add_space(6.0);
-    egui::Frame::new().fill(widgets::SURFACE).corner_radius(14).inner_margin(16).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.spacing_mut().item_spacing.y = 10.0;
-        body(ui);
-    });
+    crate::ui::settings_search::group(ui, title, body);
 }
 
 fn hint(ui: &mut Ui, text: &str) {
@@ -183,6 +177,9 @@ pub fn now_playing_section(ui: &mut Ui, s: &mut AppSettings) {
                     ui.add(egui::Slider::new(&mut pl.artwork_radius, 0.0..=64.0).suffix(" px"));
                 });
             }
+            if pl.style == PlayerStyle::Flagship && pl.zoomable_cover() {
+                cover_zoom_row(ui, pl);
+            }
             ui.checkbox(&mut pl.spin_records, tr("Records turn while playing"));
         }
         ui.checkbox(&mut pl.show_format_badge, tr("Audio format badge"));
@@ -213,6 +210,19 @@ pub fn now_playing_section(ui: &mut Ui, s: &mut AppSettings) {
             _ => {}
         }
     });
+}
+
+/// "Cover zoom" (Android 7c117a8f): 100% crops the cover to fill its box,
+/// lower shows more of the picture, 0% the whole of it.
+pub fn cover_zoom_row(ui: &mut Ui, pl: &mut mochy_core::player_look::PlayerLook) {
+    ui.horizontal(|ui| {
+        ui.label(tr("Cover zoom"));
+        let mut pct = pl.cover_zoom * 100.0;
+        if ui.add(egui::Slider::new(&mut pct, 0.0..=100.0).suffix("%").fixed_decimals(0)).changed() {
+            pl.cover_zoom = pct / 100.0;
+        }
+    });
+    hint(ui, tr("Slide left to see the whole cover"));
 }
 
 const ACCENTS: [u32; 8] = [0x8E8E8E, 0xF28BA8, 0xF2A46B, 0xF2D46B, 0x8FD98B, 0x6BBAF2, 0x8C9EF2, 0xB98CF2];

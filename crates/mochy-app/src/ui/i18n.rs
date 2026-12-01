@@ -33,6 +33,14 @@ pub fn tr(key: &'static str) -> &'static str {
     VI.get(key).copied().unwrap_or(key)
 }
 
+// ---- UI agent: settings search helper ----
+/// The same string in the other language: Vietnamese for an English key,
+/// English for a Vietnamese translation (settings search matches both).
+pub fn other_language(text: &str) -> Option<&'static str> {
+    static EN: LazyLock<HashMap<&'static str, &'static str>> = LazyLock::new(|| VI.iter().map(|(en, vi)| (*vi, *en)).collect());
+    VI.get(text).or_else(|| EN.get(text)).copied()
+}
+
 static VI: LazyLock<HashMap<&'static str, &'static str>> = LazyLock::new(|| {
     HashMap::from([
         // ---- sidebar ---------------------------------------------------------
@@ -197,6 +205,71 @@ static VI: LazyLock<HashMap<&'static str, &'static str>> = LazyLock::new(|| {
         ("Based on the original", "Dựa trên dự án gốc"),
         ("project (a Metrolist fork) — all credit for the design and features goes to its authors.", "dự án (fork của Metrolist) — thiết kế và tính năng thuộc về các tác giả gốc."),
         ("Not affiliated with Google or YouTube.", "Không liên kết với Google hay YouTube."),
+        // ---- UI agent: fonts, settings search, cover zoom, first-run setup ----
+        ("Heading", "Tiêu đề"),
+        ("Sub heading", "Tiêu đề phụ"),
+        ("Global", "Toàn bộ"),
+        ("Font", "Phông chữ"),
+        ("custom roles", "tùy chỉnh theo vai trò"),
+        ("Same as Global", "Giống Toàn bộ"),
+        ("Built-in", "Có sẵn"),
+        ("Variable", "Biến thiên"),
+        ("Regular only", "Chỉ kiểu thường"),
+        ("Style", "Kiểu"),
+        ("Italic", "Nghiêng"),
+        ("Import font", "Nhập phông chữ"),
+        ("Reset to default", "Đặt lại mặc định"),
+        ("Choose a .ttf or .otf file up to 32 MB.", "Chọn tệp .ttf hoặc .otf, tối đa 32 MB."),
+        ("This file isn't a supported font. Choose a .ttf or .otf file.", "Tệp này không phải phông chữ được hỗ trợ. Hãy chọn tệp .ttf hoặc .otf."),
+        ("The font exceeds the 32 MB limit.", "Phông chữ vượt quá giới hạn 32 MB."),
+        ("Couldn't open the file picker or save the font setting.", "Không thể mở hộp chọn tệp hoặc lưu cài đặt phông chữ."),
+        (
+            "The imported font is unavailable on this device. Import a font to use it again.",
+            "Phông chữ đã nhập không còn trên máy này. Hãy nhập lại phông chữ để dùng tiếp.",
+        ),
+        ("Hello", "Xin chào"),
+        ("Search settings", "Tìm trong cài đặt"),
+        ("No settings match", "Không có cài đặt nào khớp với"),
+        ("Cover zoom", "Thu phóng ảnh bìa"),
+        ("Slide left to see the whole cover", "Kéo sang trái để thấy toàn bộ ảnh bìa"),
+        ("Skip", "Bỏ qua"),
+        ("Welcome to mochy!", "Chào mừng đến với mochy!"),
+        ("A way to listen and own your music, differently.", "Một cách khác để nghe và làm chủ âm nhạc của bạn."),
+        ("Make it yours", "Theo cách của bạn"),
+        ("Pick a colour and a font. You can change them anytime in Settings.", "Chọn màu và phông chữ. Bạn có thể đổi bất cứ lúc nào trong Cài đặt."),
+        ("Accent colour", "Màu nhấn"),
+        ("From artwork", "Theo ảnh bìa"),
+        ("Importing music", "Nhập nhạc"),
+        (
+            "Do you want to import music from other platforms like Spotify, Apple Music, Tidal or SoundCloud, or sync your data with YouTube Music?",
+            "Bạn có muốn nhập nhạc từ các nền tảng khác như Spotify, Apple Music, Tidal hay SoundCloud, hoặc đồng bộ dữ liệu với YouTube Music?",
+        ),
+        ("Sign in to YouTube Music", "Đăng nhập YouTube Music"),
+        ("Signed in to YouTube Music", "Đã đăng nhập YouTube Music"),
+        ("Liked music and playlists · also supports sync", "Nhạc đã thích và danh sách phát · hỗ trợ cả đồng bộ"),
+        (
+            "Spotify, Apple Music, YouTube, Deezer or SoundCloud links, or a playlist .csv",
+            "Liên kết Spotify, Apple Music, YouTube, Deezer hoặc SoundCloud, hoặc tệp danh sách phát .csv",
+        ),
+        ("You can do this later in Settings too.", "Bạn cũng có thể làm việc này sau trong Cài đặt."),
+        ("Last one", "Cuối cùng"),
+        ("Disable anything that you don't like", "Tắt những gì bạn không thích"),
+        ("Auto Crossfade", "Tự động chuyển bài mượt"),
+        (
+            "Automatically crossfades, analysing the pitch, tempo and more to pick the perfect moment",
+            "Tự động chuyển bài, phân tích cao độ, nhịp độ và nhiều thứ khác để chọn đúng thời điểm",
+        ),
+        ("Closing the window keeps the music playing", "Đóng cửa sổ nhạc vẫn tiếp tục phát"),
+        ("Hello!", "Xin chào!"),
+        ("welcome to mochy!", "chào mừng đến với mochy!"),
+        ("You're good to go", "Mọi thứ đã sẵn sàng"),
+        ("Share card", "Thẻ chia sẻ"),
+        ("Share card…", "Thẻ chia sẻ…"),
+        ("Copy image", "Sao chép ảnh"),
+        ("Save PNG…", "Lưu PNG…"),
+        ("Copied to the clipboard", "Đã sao chép vào bộ nhớ tạm"),
+        ("Saved", "Đã lưu"),
+        ("Couldn't save the image", "Không thể lưu ảnh"),
         // ---- updates ---------------------------------------------------------
         ("Updates", "Cập nhật"),
         ("Automatically check for updates on startup", "Tự động kiểm tra cập nhật khi mở ứng dụng"),

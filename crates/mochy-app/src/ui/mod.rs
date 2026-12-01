@@ -8,3 +8,8 @@ pub mod lyrics_view;
 pub mod pace;
 pub mod theme;
 pub mod transitions_ui;
+// ---- UI agent: fonts, settings search, first-run setup ----
+pub mod fonts;
+pub mod fonts_ui;
+pub mod onboarding;
+pub mod settings_search;

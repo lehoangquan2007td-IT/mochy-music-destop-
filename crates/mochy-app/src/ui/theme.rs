@@ -69,10 +69,10 @@ pub const FONT_MEDIUM: &str = "Inter-Medium";
 pub const FONT_SEMIBOLD: &str = "Inter-SemiBold";
 pub const FONT_BOLD: &str = "Inter-Bold";
 
-static INTER_REGULAR: &[u8] = include_bytes!("../../assets/fonts/inter_regular.ttf");
-static INTER_MEDIUM: &[u8] = include_bytes!("../../assets/fonts/inter_medium.ttf");
-static INTER_SEMIBOLD: &[u8] = include_bytes!("../../assets/fonts/inter_semibold.ttf");
-static INTER_BOLD: &[u8] = include_bytes!("../../assets/fonts/inter_bold.ttf");
+pub(crate) static INTER_REGULAR: &[u8] = include_bytes!("../../assets/fonts/inter_regular.ttf");
+pub(crate) static INTER_MEDIUM: &[u8] = include_bytes!("../../assets/fonts/inter_medium.ttf");
+pub(crate) static INTER_SEMIBOLD: &[u8] = include_bytes!("../../assets/fonts/inter_semibold.ttf");
+pub(crate) static INTER_BOLD: &[u8] = include_bytes!("../../assets/fonts/inter_bold.ttf");
 
 /// Card corner radius (px).
 pub const CARD_RADIUS: u8 = 16;
@@ -89,15 +89,54 @@ pub fn apply(ctx: &Context, accent: Color32, pure_black: bool) {
     // Fonts set this pass may only become active next pass; re-style once
     // they are, so the heading style can point at Inter SemiBold.
     let fonts_ready = has_family(ctx, &FontFamily::Name(FONT_SEMIBOLD.into()));
+    // Custom fonts (ui/fonts.rs): the role families once installed.
+    let roles = RoleStyles::current(ctx);
     let key = Id::unique("mochy_theme_applied");
-    let current = (accent, pure_black, fonts_ready);
-    if ctx.data(|d| d.get_temp::<(Color32, bool, bool)>(key)) == Some(current) {
+    let current = (accent, pure_black, fonts_ready, roles);
+    if ctx.data(|d| d.get_temp::<(Color32, bool, bool, RoleStyles)>(key)) == Some(current) {
         return;
     }
     ctx.data_mut(|d| d.insert_temp(key, current));
 
     ctx.set_theme(egui::ThemePreference::Dark);
-    ctx.all_styles_mut(|style| configure_style(style, accent, pure_black, fonts_ready));
+    ctx.all_styles_mut(|style| configure_style(style, accent, pure_black, fonts_ready, roles));
+}
+
+/// Re-run [`apply`] with the last accent (fonts changed, or the new
+/// families just became active). Cheap when nothing changed.
+pub fn refresh(ctx: &Context) {
+    let key = Id::unique("mochy_theme_applied");
+    if let Some((accent, pure_black, ..)) = ctx.data(|d| d.get_temp::<(Color32, bool, bool, RoleStyles)>(key)) {
+        apply(ctx, accent, pure_black);
+    }
+}
+
+/// Which text styles draw with the Heading / Sub heading role families.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct RoleStyles {
+    heading: bool,
+    subheading: bool,
+}
+
+impl RoleStyles {
+    fn current(ctx: &Context) -> Self {
+        use super::fonts::{FAMILY_HEADING, FAMILY_SUBHEADING};
+        Self {
+            heading: super::fonts::heading_custom() && has_family(ctx, &FontFamily::Name(FAMILY_HEADING.into())),
+            subheading: super::fonts::subheading_custom() && has_family(ctx, &FontFamily::Name(FAMILY_SUBHEADING.into())),
+        }
+    }
+}
+
+/// The Heading role's font at `size` (page titles); Proportional before
+/// the fonts are installed.
+pub fn heading(ctx: &Context, size: f32) -> FontId {
+    FontId::new(size, family(ctx, super::fonts::FAMILY_HEADING))
+}
+
+/// The Sub heading role's font at `size` (section / settings titles).
+pub fn subheading(ctx: &Context, size: f32) -> FontId {
+    FontId::new(size, family(ctx, super::fonts::FAMILY_SUBHEADING))
 }
 
 /// True when `fam` is installed. Safe before the first pass: egui panics on
@@ -155,7 +194,7 @@ pub fn readable_on_black(c: Color32) -> Color32 {
     lift_lightness(c, 58.0)
 }
 
-fn configure_style(style: &mut egui::Style, accent: Color32, pure_black: bool, fonts_ready: bool) {
+fn configure_style(style: &mut egui::Style, accent: Color32, pure_black: bool, fonts_ready: bool, roles: RoleStyles) {
     use egui::style::{HandleShape, WidgetVisuals};
 
     let bg = background(pure_black);
@@ -208,14 +247,25 @@ fn configure_style(style: &mut egui::Style, accent: Color32, pure_black: bool, f
     } else {
         prop.clone()
     };
+    // Custom fonts: a customised Heading / Sub heading role takes over.
+    let title_family = if roles.subheading {
+        FontFamily::Name(super::fonts::FAMILY_SUBHEADING.into())
+    } else {
+        heading_family.clone()
+    };
+    let heading_family = if roles.heading {
+        FontFamily::Name(super::fonts::FAMILY_HEADING.into())
+    } else {
+        heading_family
+    };
     style.text_styles = [
         (TextStyle::Small, FontId::new(11.5, prop.clone())),
         (TextStyle::Body, FontId::new(14.0, prop.clone())),
         (TextStyle::Button, FontId::new(14.0, prop.clone())),
         (TextStyle::Heading, FontId::new(22.0, heading_family.clone())),
         (TextStyle::Monospace, FontId::new(13.0, FontFamily::Monospace)),
-        (TextStyle::Name("Display".into()), FontId::new(32.0, heading_family.clone())),
-        (TextStyle::Name("Title".into()), FontId::new(18.0, heading_family)),
+        (TextStyle::Name("Display".into()), FontId::new(32.0, heading_family)),
+        (TextStyle::Name("Title".into()), FontId::new(18.0, title_family)),
     ]
     .into();
 
@@ -236,13 +286,28 @@ fn configure_style(style: &mut egui::Style, accent: Color32, pure_black: bool, f
     style.animation_time = 0.18;
 }
 
+/// Installs the fonts once, and again whenever the custom font settings
+/// change (`ui/fonts.rs` bumps its generation).
 fn install_fonts_once(ctx: &Context) {
     let key = Id::unique("mochy_theme_fonts_installed");
-    if ctx.data(|d| d.get_temp::<bool>(key)).unwrap_or(false) {
+    let generation = super::fonts::generation();
+    if ctx.data(|d| d.get_temp::<u64>(key)) == Some(generation) {
         return;
     }
-    ctx.data_mut(|d| d.insert_temp(key, true));
+    ctx.data_mut(|d| d.insert_temp(key, generation));
     ctx.set_fonts(font_definitions());
+}
+
+/// The system fallback fonts, mapped once and shared by every rebuild.
+fn system_fallbacks() -> &'static [(String, Arc<FontData>)] {
+    static FALLBACKS: std::sync::LazyLock<Vec<(String, Arc<FontData>)>> = std::sync::LazyLock::new(|| {
+        system_fallback_paths()
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, path)| map_font(&path).map(|d| (format!("system-fallback-{i}"), Arc::new(d))))
+            .collect()
+    });
+    &FALLBACKS
 }
 
 /// Inter (embedded) + egui defaults + whatever system fallback fonts exist.
@@ -258,12 +323,9 @@ fn font_definitions() -> FontDefinitions {
     }
 
     let mut fallbacks: Vec<String> = Vec::new();
-    for (i, path) in system_fallback_paths().into_iter().enumerate() {
-        if let Some(data) = map_font(&path) {
-            let name = format!("system-fallback-{i}");
-            defs.font_data.insert(name.clone(), Arc::new(data));
-            fallbacks.push(name);
-        }
+    for (name, data) in system_fallbacks() {
+        defs.font_data.insert(name.clone(), Arc::clone(data));
+        fallbacks.push(name.clone());
     }
 
     // Proportional: Inter Medium first, then egui's defaults (emoji icons…), then system.
@@ -284,6 +346,9 @@ fn font_definitions() -> FontDefinitions {
     defs.families.insert(FontFamily::Name(FONT_MEDIUM.into()), medium);
     defs.families.insert(FontFamily::Name(FONT_SEMIBOLD.into()), semibold);
     defs.families.insert(FontFamily::Name(FONT_BOLD.into()), bold);
+    // Custom fonts: role families (identical to the above by default).
+    let rest: Vec<String> = default_prop.iter().chain(fallbacks.iter()).cloned().collect();
+    super::fonts::customize(&mut defs, &rest);
     if let Some(mono) = defs.families.get_mut(&FontFamily::Monospace) {
         mono.extend(fallbacks.iter().cloned());
     }
@@ -293,7 +358,7 @@ fn font_definitions() -> FontDefinitions {
 /// A system font file, memory-mapped: only the glyphs actually drawn are
 /// paged in (and shared with the OS file cache) instead of ~15 MB per CJK
 /// font sitting in private memory. Falls back to reading the file.
-fn map_font(path: &std::path::Path) -> Option<FontData> {
+pub(crate) fn map_font(path: &std::path::Path) -> Option<FontData> {
     let file = std::fs::File::open(path).ok()?;
     // SAFETY: system font files are not modified while mapped (Windows also
     // refuses to change a mapped file); a torn read would only garble glyphs.

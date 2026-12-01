@@ -1,0 +1,5 @@
+BBH Bartle (bbh_bartle_regular.ttf)
+Copyright 2025 The BBH Project Authors (https://github.com/Studio-DRAMA/BBH)
+
+This Font Software is licensed under the SIL Open Font License, Version 1.1.
+The full license text is available at https://openfontlicense.org/open-font-license-official-text/
