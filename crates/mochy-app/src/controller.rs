@@ -72,6 +72,9 @@ pub struct CtlCfg {
     pub taste_rerank: bool,
     /// Local playlists left out of the taste profile (for its refreshes).
     pub taste_excluded: Vec<String>,
+    /// Autoplay off: a playlist / album / list stops at its end instead of
+    /// going on with radio (a song's own radio always continues).
+    pub stop_after_lists: bool,
 }
 
 impl CtlCfg {
@@ -86,6 +89,7 @@ impl CtlCfg {
             transitions: s.transitions.clone(),
             taste_rerank: s.taste.rerank_radio,
             taste_excluded: s.taste.excluded_playlists.clone(),
+            stop_after_lists: !s.playback.autoplay,
         }
     }
 }
@@ -126,6 +130,10 @@ pub struct PlayerController {
     leaving: bool,
     /// Plays / skips recorded since the last taste refresh.
     taste_records: u32,
+    /// The queue is a song's radio someone asked for (Play on a single song,
+    /// Start radio): it keeps finding more with autoplay off (Android
+    /// `radioByChoice`, cc63155d). Cleared when a list replaces the queue.
+    song_radio: bool,
     fail_streak: usize,
     queue_dirty: Option<Instant>,
     /// Current loudness gain applied (for display / debugging).
@@ -190,6 +198,7 @@ impl PlayerController {
             radio_inflight: false,
             radio_seeds: HashSet::new(),
             radio_pending: None,
+            song_radio: false,
             listened: 0.0,
             last_pos: 0.0,
             loaded_song: None,
@@ -235,6 +244,7 @@ impl PlayerController {
         }
         self.radio_seeds.clear();
         self.radio_pending = None;
+        self.song_radio = false;
         self.leaving = true;
         self.queue.set_shuffle(false);
         self.queue.set(songs, start);
@@ -250,6 +260,7 @@ impl PlayerController {
         let seed = song.video_id.clone();
         self.play_songs(vec![song], 0, false);
         if let Some(seed) = seed {
+            self.song_radio = true;
             self.request_radio(seed, false);
         }
     }
@@ -381,7 +392,9 @@ impl PlayerController {
             self.leaving = true;
             self.mark_queue_dirty();
             self.start_current(true);
-        } else if let Some(seed) = self.queue.current_song().and_then(|s| s.video_id.clone()) {
+        } else if self.keeps_finding_more()
+            && let Some(seed) = self.queue.current_song().and_then(|s| s.video_id.clone())
+        {
             // End of queue: fetch radio and continue when it arrives.
             self.request_radio(seed, true);
         }
@@ -647,7 +660,9 @@ impl PlayerController {
                 self.state = PlayState::Ended;
                 self.loaded_uid = None;
                 self.pos = 0.0;
-                if let Some(seed) = self.queue.current_song().and_then(|s| s.video_id.clone()) {
+                if self.keeps_finding_more()
+                    && let Some(seed) = self.queue.current_song().and_then(|s| s.video_id.clone())
+                {
                     self.request_radio(seed, true);
                 }
             }
@@ -726,12 +741,20 @@ impl PlayerController {
 
     /// Infinite queue: when the last track is playing, append radio results.
     fn maybe_extend_with_radio(&mut self) {
-        if !self.queue.is_last() || self.queue.repeat == RepeatMode::One {
+        if !self.queue.is_last() || self.queue.repeat == RepeatMode::One || !self.keeps_finding_more() {
             return;
         }
         if let Some(seed) = self.queue.current_song().and_then(|s| s.video_id.clone()) {
             self.request_radio(seed, false);
         }
+    }
+
+    /// Should the queue grow with radio when it runs out? Autoplay decides
+    /// what follows a playlist / album / list; a song's radio the user
+    /// started carries on either way (Android cc63155d "autoplay off only
+    /// stops playlists").
+    pub fn keeps_finding_more(&self) -> bool {
+        !self.cfg.stop_after_lists || self.song_radio
     }
 
     pub fn request_radio(&mut self, seed: String, play_after: bool) {
@@ -1066,6 +1089,50 @@ mod tests {
         c.on_radio("v0".into(), Ok(vec![Song::remote("r1", "R1"), Song::remote("v0", "seed")]), true);
         assert_eq!(c.queue.len(), 2);
         assert_eq!(c.current().unwrap().id, "r1");
+    }
+
+    fn finish_current(c: &mut PlayerController) {
+        let (generation, uid) = (c.generation, c.queue.current().unwrap().uid);
+        c.on_prepared(generation, uid, Ok(Prepared {
+            source: TrackSource::Local { path: "x.mp3".into() },
+            info: TrackInfo::default(),
+            loudness_db: None,
+            format: None,
+        }));
+        c.on_engine(Event::Playing);
+        c.on_engine(Event::Finished);
+    }
+
+    #[test]
+    fn autoplay_off_only_stops_lists() {
+        // Android cc63155d: with autoplay off a playlist / album ends there…
+        let mut c = PlayerController::new(None, None, CtlCfg { stop_after_lists: true, ..Default::default() });
+        c.set_repeat(RepeatMode::Off);
+        c.play_songs(songs(1), 0, false);
+        assert!(!c.keeps_finding_more());
+        finish_current(&mut c);
+        assert_eq!(c.state, PlayState::Ended);
+        assert!(c.radio_seeds.is_empty(), "no radio asked for after a list");
+        c.next();
+        assert!(c.radio_seeds.is_empty(), "nor when pressing next at the end");
+
+        // …but a song's own radio always carries on.
+        c.play_with_radio(Song::remote("s0", "Seed"));
+        assert!(c.keeps_finding_more());
+        assert!(c.radio_seeds.contains("s0"));
+        c.radio_seeds.clear();
+        finish_current(&mut c);
+        assert_eq!(c.state, PlayState::Ended);
+        assert!(c.radio_seeds.contains("s0"), "the end of a song's radio asks for more");
+
+        // Playing a list again drops the radio flag.
+        c.play_songs(songs(2), 0, false);
+        assert!(!c.keeps_finding_more());
+
+        // Autoplay on: lists continue as before.
+        let mut c = ctl();
+        c.play_songs(songs(1), 0, false);
+        assert!(c.keeps_finding_more());
     }
 
     #[test]
