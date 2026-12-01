@@ -25,15 +25,9 @@ pub struct SettingsCtx<'a> {
     pub checking_updates: bool,
 }
 
+/// A settings group (title + card), filtered by the settings search.
 fn group(ui: &mut Ui, title: &str, body: impl FnOnce(&mut Ui)) {
-    ui.add_space(10.0);
-    ui.label(RichText::new(title).size(18.0).strong().color(TEXT));
-    ui.add_space(6.0);
-    egui::Frame::new().fill(widgets::SURFACE).corner_radius(14).inner_margin(16).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.spacing_mut().item_spacing.y = 10.0;
-        body(ui);
-    });
+    crate::ui::settings_search::group(ui, title, body);
 }
 
 fn hint(ui: &mut Ui, text: &str) {
@@ -70,6 +64,10 @@ fn language_picker(ui: &mut Ui, s: &mut AppSettings) {
 pub fn show(ui: &mut Ui, s: &mut AppSettings, sc: SettingsCtx) -> Vec<SettingsEvent> {
     let mut ev = Vec::new();
     widgets::page_title(ui, tr("Settings"));
+    // UI agent: settings search. Groups drawn with `group()` / wrapped in
+    // `search::section` are filtered by what they draw.
+    use crate::ui::settings_search as search;
+    search::search_box(ui);
 
     // ---- Playback ----------------------------------------------------------
     group(ui, tr("Playback"), |ui| {
@@ -122,7 +120,7 @@ pub fn show(ui: &mut Ui, s: &mut AppSettings, sc: SettingsCtx) -> Vec<SettingsEv
         });
     });
 
-    crate::ui::transitions_ui::transitions_section(ui, s);
+    search::section(ui, "transitions", "crossfade crossmix fade", |ui| crate::ui::transitions_ui::transitions_section(ui, s));
 
     // ---- Appearance ----------------------------------------------------------
     group(ui, tr("Appearance"), |ui| {
@@ -152,6 +150,7 @@ pub fn show(ui: &mut Ui, s: &mut AppSettings, sc: SettingsCtx) -> Vec<SettingsEv
         });
     });
 
+    crate::ui::fonts_ui::settings_section(ui, s); // UI agent: custom fonts
     crate::pages::player_styles::appearance_section(ui, s);
     crate::pages::player_styles::now_playing_section(ui, s);
 
@@ -181,9 +180,9 @@ pub fn show(ui: &mut Ui, s: &mut AppSettings, sc: SettingsCtx) -> Vec<SettingsEv
         provider_editor(ui, s);
     });
 
-    crate::downloads::ui::settings_section(ui, s);
-    crate::account::settings_section(ui, s);
-    crate::integrations::settings_section(ui, s);
+    search::section(ui, "downloads", "offline cache", |ui| crate::downloads::ui::settings_section(ui, s));
+    search::section(ui, "account", "youtube google sign in", |ui| crate::account::settings_section(ui, s));
+    search::section(ui, "integrations", "discord last.fm listenbrainz scrobble import", |ui| crate::integrations::settings_section(ui, s));
 
     // ---- Storage ---------------------------------------------------------------
     group(ui, tr("Storage"), |ui| {

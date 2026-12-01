@@ -162,6 +162,9 @@ impl MochyApp {
         let (bus, rx) = Bus::new();
         bus.set_ctx(ctx.clone());
 
+        // UI agent: custom fonts (recover missing imports) before the theme installs them.
+        let mut settings = settings;
+        crate::ui::fonts::init(&mut settings.fonts);
         let accent = initial_accent(&settings);
         theme::apply(&ctx, accent, settings.appearance.pure_black);
 
@@ -1971,6 +1974,7 @@ impl eframe::App for MochyApp {
         self.shortcuts(&ctx);
         self.window_housekeeping(&ctx);
         self.theme_housekeeping(&ctx);
+        crate::ui::fonts::sync(&ctx, &mut self.settings.fonts); // UI agent: custom fonts
         crate::ui::transitions_ui::set_snapshot(self.player.transition_snapshot(&self.settings));
         self.draw(ui);
         self.handle_dialog(&ctx);

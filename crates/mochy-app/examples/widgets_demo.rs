@@ -14,6 +14,10 @@
 #[path = "../src/ui/theme.rs"]
 mod theme;
 
+// theme.rs builds the role font families with the custom fonts module.
+#[path = "../src/ui/fonts.rs"]
+mod fonts;
+
 #[path = "../src/ui/audio_lab.rs"]
 mod audio_lab;
 

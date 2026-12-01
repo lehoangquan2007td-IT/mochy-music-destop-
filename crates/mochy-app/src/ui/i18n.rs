@@ -33,6 +33,14 @@ pub fn tr(key: &'static str) -> &'static str {
     VI.get(key).copied().unwrap_or(key)
 }
 
+// ---- UI agent: settings search helper ----
+/// The same string in the other language: Vietnamese for an English key,
+/// English for a Vietnamese translation (settings search matches both).
+pub fn other_language(text: &str) -> Option<&'static str> {
+    static EN: LazyLock<HashMap<&'static str, &'static str>> = LazyLock::new(|| VI.iter().map(|(en, vi)| (*vi, *en)).collect());
+    VI.get(text).or_else(|| EN.get(text)).copied()
+}
+
 static VI: LazyLock<HashMap<&'static str, &'static str>> = LazyLock::new(|| {
     HashMap::from([
         // ---- sidebar ---------------------------------------------------------

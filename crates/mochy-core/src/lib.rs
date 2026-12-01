@@ -13,5 +13,7 @@ pub mod models;
 pub mod player_look;
 pub mod settings;
 pub mod download_settings;
+// ---- UI agent: custom fonts (Android AppFonts) ----
+pub mod fonts;
 
 pub use error::{CoreError, Result};

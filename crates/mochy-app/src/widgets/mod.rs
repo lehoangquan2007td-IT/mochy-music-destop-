@@ -165,12 +165,14 @@ mod tests {
 
 pub fn section_title(ui: &mut Ui, text: &str) {
     ui.add_space(6.0);
-    ui.label(egui::RichText::new(text).size(20.0).strong().color(TEXT));
+    // Sub heading role font (Settings → Font); Inter Medium by default.
+    ui.label(egui::RichText::new(text).font(crate::ui::theme::subheading(ui.ctx(), 20.0)).strong().color(TEXT));
     ui.add_space(4.0);
 }
 
 pub fn page_title(ui: &mut Ui, text: &str) {
-    ui.label(egui::RichText::new(text).size(30.0).strong().color(TEXT));
+    // Heading role font (Settings → Font); Inter Medium by default.
+    ui.label(egui::RichText::new(text).font(crate::ui::theme::heading(ui.ctx(), 30.0)).strong().color(TEXT));
     ui.add_space(8.0);
 }
 
