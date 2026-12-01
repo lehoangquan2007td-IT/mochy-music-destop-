@@ -54,6 +54,11 @@ fn main() {
             ui::update_modal::demo::run(dir, app::ICON_PNG);
             return;
         }
+        if let Some(i) = args.iter().position(|a| a == "--floating-lyrics-demo") {
+            let dir = args.get(i + 1).map(std::path::PathBuf::from).unwrap_or_else(|| "floating-lyrics-shots".into());
+            ui::floating_lyrics::demo::run(dir, app::ICON_PNG);
+            return;
+        }
     }
 
     // Single instance for the GUI (before logging, so a second launch doesn't

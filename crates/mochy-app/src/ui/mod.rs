@@ -15,3 +15,5 @@ pub mod onboarding;
 pub mod settings_search;
 // ---- update notification sheet ----
 pub mod update_modal;
+// ---- floating desktop lyrics ----
+pub mod floating_lyrics;

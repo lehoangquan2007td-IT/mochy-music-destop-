@@ -22,6 +22,10 @@ pub enum TrayCmd {
     Next,
     Prev,
     Quit,
+    /// Turn the floating lyrics on/off.
+    FloatingLyrics,
+    /// Unlock the floating lyrics (clicks reach it again).
+    FloatingLyricsUnlock,
 }
 
 const ID_SHOW: &str = "mochy.show";
@@ -29,6 +33,8 @@ const ID_TOGGLE: &str = "mochy.toggle";
 const ID_NEXT: &str = "mochy.next";
 const ID_PREV: &str = "mochy.prev";
 const ID_QUIT: &str = "mochy.quit";
+const ID_FLOATING: &str = "mochy.floating_lyrics";
+const ID_FLOATING_UNLOCK: &str = "mochy.floating_lyrics_unlock";
 
 struct Live {
     icon: TrayIcon,
@@ -37,6 +43,8 @@ struct Live {
     next: MenuItem,
     prev: MenuItem,
     quit: MenuItem,
+    #[allow(dead_code)] // kept alive with the menu
+    floating: (MenuItem, MenuItem),
 }
 
 /// The tray icon (present only while background mode is on).
@@ -63,6 +71,8 @@ impl Tray {
                 ID_NEXT => TrayCmd::Next,
                 ID_PREV => TrayCmd::Prev,
                 ID_QUIT => TrayCmd::Quit,
+                ID_FLOATING => TrayCmd::FloatingLyrics,
+                ID_FLOATING_UNLOCK => TrayCmd::FloatingLyricsUnlock,
                 _ => return,
             };
             bus.send(AppMsg::Tray(cmd));
@@ -124,12 +134,17 @@ impl Tray {
         let next = MenuItem::with_id(ID_NEXT, tr("Next"), true, None);
         let prev = MenuItem::with_id(ID_PREV, tr("Previous"), true, None);
         let quit = MenuItem::with_id(ID_QUIT, tr("Quit Mochy"), true, None);
+        let floating = MenuItem::with_id(ID_FLOATING, tr("Floating lyrics on/off"), true, None);
+        let floating_unlock = MenuItem::with_id(ID_FLOATING_UNLOCK, tr("Unlock floating lyrics"), true, None);
         let menu = Menu::with_items(&[
             &show,
             &PredefinedMenuItem::separator(),
             &toggle,
             &next,
             &prev,
+            &PredefinedMenuItem::separator(),
+            &floating,
+            &floating_unlock,
             &PredefinedMenuItem::separator(),
             &quit,
         ])
@@ -141,7 +156,7 @@ impl Tray {
             .with_menu_on_left_click(false)
             .build()
             .map_err(|e| e.to_string())?;
-        Ok(Live { icon, show, toggle, next, prev, quit })
+        Ok(Live { icon, show, toggle, next, prev, quit, floating: (floating, floating_unlock) })
     }
 }
 

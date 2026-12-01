@@ -335,6 +335,177 @@ pub struct LyricsSettings {
     /// Translation, romanization and display options (lyrics extras).
     #[serde(default)]
     pub extras: LyricsExtras,
+    /// Floating desktop lyrics (always-on-top overlay window).
+    #[serde(default)]
+    pub floating: FloatingLyricsSettings,
+}
+
+/// Legacy look switch (before themes); `TextOnly` maps to [`FloatingTheme::TextOnly`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum FloatingLyricsStyle {
+    #[default]
+    Card,
+    TextOnly,
+}
+
+/// Shape of the floating lyrics window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum FloatingLayout {
+    /// A slim bar: the sung line and the next one.
+    #[default]
+    Bar,
+    /// A large landscape card: artwork, lyrics, progress and controls.
+    Wide,
+    /// A portrait card like a phone or a music player.
+    Tall,
+}
+
+/// Visual theme of the floating lyrics.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum FloatingTheme {
+    /// Dark rounded glass card (iOS Live Activity).
+    #[default]
+    Ios,
+    Glass,
+    Minimal,
+    MacOs,
+    NeoBrutal,
+    RetroY2k,
+    Spotify,
+    Editorial,
+    /// Just the text with a soft shadow.
+    TextOnly,
+}
+
+impl FloatingTheme {
+    pub const ALL: [FloatingTheme; 9] = [
+        Self::Ios,
+        Self::Glass,
+        Self::Minimal,
+        Self::MacOs,
+        Self::NeoBrutal,
+        Self::RetroY2k,
+        Self::Spotify,
+        Self::Editorial,
+        Self::TextOnly,
+    ];
+}
+
+/// Picture of the large layouts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum FloatingArtwork {
+    /// The album cover.
+    #[default]
+    Cover,
+    /// A spinning vinyl record with the cover as its label.
+    Vinyl,
+    /// The cover filling the whole card behind the text.
+    Backdrop,
+    /// No picture.
+    Hidden,
+}
+
+/// Device drawn around the portrait layout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum FloatingDevice {
+    #[default]
+    Plain,
+    /// A phone body with a pill-shaped island.
+    Phone,
+    /// A pocket music player with a screen and a click wheel.
+    Pod,
+}
+
+/// Floating desktop lyrics (Settings → Floating lyrics).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FloatingLyricsSettings {
+    pub enabled: bool,
+    /// Locked: clicks pass through to whatever is behind (unlock from the app or tray).
+    pub locked: bool,
+    pub layout: FloatingLayout,
+    pub theme: FloatingTheme,
+    /// Read from older settings files only (see [`FloatingLyricsSettings::sanitize`]).
+    #[serde(skip_serializing)]
+    pub style: FloatingLyricsStyle,
+    pub artwork: FloatingArtwork,
+    pub device: FloatingDevice,
+    /// Size of the sung line in the bar, in points (scales the other layouts).
+    pub font_size: f32,
+    /// Bar width, in points.
+    pub width: f32,
+    /// Background opacity, 0..1.
+    pub opacity: f32,
+    /// Bar: show the next line under the current one.
+    pub two_lines: bool,
+    /// Bar: show the cover.
+    pub show_cover: bool,
+    /// Last window position (screen points); `None` = bottom centre.
+    pub position: Option<[f32; 2]>,
+    /// Landscape card size, in points.
+    pub wide_size: [f32; 2],
+    /// Portrait card size, in points.
+    pub tall_size: [f32; 2],
+}
+
+impl Default for FloatingLyricsSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            locked: false,
+            layout: FloatingLayout::Bar,
+            theme: FloatingTheme::Ios,
+            style: FloatingLyricsStyle::Card,
+            artwork: FloatingArtwork::Cover,
+            device: FloatingDevice::Plain,
+            font_size: 24.0,
+            width: 640.0,
+            opacity: 0.82,
+            two_lines: true,
+            show_cover: true,
+            position: None,
+            wide_size: [720.0, 270.0],
+            tall_size: [330.0, 600.0],
+        }
+    }
+}
+
+impl FloatingLyricsSettings {
+    pub const FONT_MIN: f32 = 14.0;
+    pub const FONT_MAX: f32 = 48.0;
+    pub const WIDTH_MIN: f32 = 360.0;
+    pub const WIDTH_MAX: f32 = 1400.0;
+    pub const WIDE_MIN: [f32; 2] = [480.0, 200.0];
+    pub const WIDE_MAX: [f32; 2] = [1600.0, 800.0];
+    pub const TALL_MIN: [f32; 2] = [260.0, 420.0];
+    pub const TALL_MAX: [f32; 2] = [720.0, 1200.0];
+
+    /// Clamp values a hand-edited settings file could break; carry the old
+    /// text-only switch over to the theme.
+    pub fn sanitize(&mut self) {
+        if self.style == FloatingLyricsStyle::TextOnly {
+            self.theme = FloatingTheme::TextOnly;
+            self.style = FloatingLyricsStyle::Card;
+        }
+        self.font_size = self.font_size.clamp(Self::FONT_MIN, Self::FONT_MAX);
+        self.width = self.width.clamp(Self::WIDTH_MIN, Self::WIDTH_MAX);
+        self.opacity = self.opacity.clamp(0.0, 1.0);
+        let clamp2 = |v: &mut [f32; 2], lo: [f32; 2], hi: [f32; 2]| {
+            for k in 0..2 {
+                v[k] = if v[k].is_finite() { v[k].clamp(lo[k], hi[k]) } else { lo[k] };
+            }
+        };
+        clamp2(&mut self.wide_size, Self::WIDE_MIN, Self::WIDE_MAX);
+        clamp2(&mut self.tall_size, Self::TALL_MIN, Self::TALL_MAX);
+        if self.position.is_some_and(|[x, y]| !x.is_finite() || !y.is_finite()) {
+            self.position = None;
+        }
+    }
 }
 
 impl Default for LyricsSettings {
@@ -346,6 +517,7 @@ impl Default for LyricsSettings {
             line_spacing: 1.0,
             global_offset_ms: 0,
             extras: LyricsExtras::default(),
+            floating: FloatingLyricsSettings::default(),
         }
     }
 }
@@ -670,6 +842,18 @@ mod tests {
         assert!(s.playback.autoplay);
         let s: AppSettings = serde_json::from_str(r#"{"playback": {"autoplay": false}}"#).unwrap();
         assert!(!s.playback.autoplay);
+    }
+
+    #[test]
+    fn floating_lyrics_old_text_only_maps_to_theme() {
+        let mut f: FloatingLyricsSettings = serde_json::from_str(r#"{"enabled": true, "style": "text_only"}"#).unwrap();
+        f.sanitize();
+        assert_eq!(f.theme, FloatingTheme::TextOnly);
+        // the legacy field is not written back
+        assert!(!serde_json::to_string(&f).unwrap().contains("\"style\""));
+        let mut f = FloatingLyricsSettings { wide_size: [10.0, f32::NAN], ..Default::default() };
+        f.sanitize();
+        assert_eq!(f.wide_size, FloatingLyricsSettings::WIDE_MIN);
     }
 
     // ---- UI agent: onboarding flag ----

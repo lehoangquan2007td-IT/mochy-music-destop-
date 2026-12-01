@@ -54,6 +54,8 @@ pub enum Action {
     ToggleSidePanel(crate::pages::SideTab),
     /// Adjust the current song's lyrics offset (ms delta).
     LyricsOffset(i32),
+    /// Floating desktop lyrics: turn on/off (`false`) or unlock (`true`).
+    FloatingLyrics { unlock: bool },
     /// Sleep timer / per-song speed & pitch (`ui/transitions_ui.rs`).
     Transitions(crate::ui::transitions_ui::TransitionsAction),
     // ---- library/explore/stats ----

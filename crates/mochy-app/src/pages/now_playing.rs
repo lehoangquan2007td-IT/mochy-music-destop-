@@ -34,6 +34,8 @@ pub struct SideData<'a> {
     pub lyrics_enabled: bool,
     /// Global sync compensation (settings), added to the per-song offset.
     pub lyrics_global_offset_ms: i32,
+    /// Floating lyrics (enabled, locked).
+    pub floating_lyrics: (bool, bool),
 }
 
 pub fn tabs(ui: &mut Ui, tab: &mut SideTab) {
@@ -90,6 +92,15 @@ fn lyrics(ui: &mut Ui, cx: &mut Ctx, now: &NowInfo, d: &SideData, lv: &mut Lyric
                 ui.label(RichText::new(format!("· {}", l.provider)).size(11.0).color(widgets::TEXT_FAINT));
             }
             crate::lyrics_extras::toolbar(ui, lv);
+            // floating desktop lyrics
+            let (on, locked) = d.floating_lyrics;
+            if on && locked {
+                if ui.small_button(tr("Unlock floating lyrics")).clicked() {
+                    cx.act(Action::FloatingLyrics { unlock: true });
+                }
+            } else if ui.selectable_label(on, tr("Floating lyrics")).on_hover_text(tr("Show the lyrics in a small window on top of everything")).clicked() {
+                cx.act(Action::FloatingLyrics { unlock: false });
+            }
         });
         ui.with_layout(Layout::top_down(Align::Min), |ui| {
             let scale = d.lyrics_scale.clamp(0.5, 2.5);

@@ -30,6 +30,115 @@ fn group(ui: &mut Ui, title: &str, body: impl FnOnce(&mut Ui)) {
     crate::ui::settings_search::group(ui, title, body);
 }
 
+/// Settings → Floating lyrics: on/off, layout, theme, picture, size.
+fn floating_lyrics_section(ui: &mut Ui, f: &mut mochy_core::settings::FloatingLyricsSettings) {
+    use mochy_core::settings::{FloatingArtwork, FloatingDevice, FloatingLayout, FloatingLyricsSettings as F, FloatingTheme};
+    f.sanitize();
+    ui.checkbox(&mut f.enabled, tr("Show floating lyrics on the desktop"));
+    hint(ui, tr("Also from Now Playing (Floating lyrics) and the tray menu."));
+    if !f.enabled {
+        return;
+    }
+    ui.checkbox(&mut f.locked, tr("Lock (no moving, buttons hidden)"));
+
+    ui.add_space(6.0);
+    ui.label(RichText::new(tr("Layout")).strong().color(TEXT));
+    ui.horizontal(|ui| {
+        ui.selectable_value(&mut f.layout, FloatingLayout::Bar, tr("Bar"));
+        ui.selectable_value(&mut f.layout, FloatingLayout::Wide, tr("Wide card"));
+        ui.selectable_value(&mut f.layout, FloatingLayout::Tall, tr("Tall card"));
+    });
+
+    ui.add_space(6.0);
+    ui.label(RichText::new(tr("Style")).strong().color(TEXT));
+    let accent = ui.visuals().selection.bg_fill;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(10.0, 8.0);
+        for t in FloatingTheme::ALL {
+            if crate::ui::floating_lyrics::theme_swatch(ui, t, accent, f.theme == t).clicked() {
+                f.theme = t;
+            }
+        }
+    });
+
+    ui.add_space(6.0);
+    match f.layout {
+        FloatingLayout::Bar => {
+            ui.horizontal(|ui| {
+                ui.label(tr("Window width"));
+                ui.add(egui::Slider::new(&mut f.width, F::WIDTH_MIN..=F::WIDTH_MAX).step_by(10.0).suffix(" px"));
+            });
+            ui.checkbox(&mut f.two_lines, tr("Show the next line"));
+            if f.theme != FloatingTheme::TextOnly {
+                ui.checkbox(&mut f.show_cover, tr("Show the cover"));
+            }
+        }
+        FloatingLayout::Wide | FloatingLayout::Tall => {
+            ui.horizontal(|ui| {
+                ui.label(tr("Picture"));
+                ui.selectable_value(&mut f.artwork, FloatingArtwork::Cover, tr("Album cover"));
+                ui.selectable_value(&mut f.artwork, FloatingArtwork::Vinyl, tr("Vinyl record"));
+                ui.selectable_value(&mut f.artwork, FloatingArtwork::Backdrop, tr("Cover as background"));
+                ui.selectable_value(&mut f.artwork, FloatingArtwork::Hidden, tr("None"));
+            });
+            if f.layout == FloatingLayout::Tall {
+                ui.horizontal(|ui| {
+                    ui.label(tr("Frame"));
+                    ui.selectable_value(&mut f.device, FloatingDevice::Plain, tr("No frame"));
+                    ui.selectable_value(&mut f.device, FloatingDevice::Phone, tr("Phone"));
+                    ui.selectable_value(&mut f.device, FloatingDevice::Pod, tr("Music player"));
+                });
+            }
+            let (size, lo, hi) = if f.layout == FloatingLayout::Wide {
+                (&mut f.wide_size, F::WIDE_MIN, F::WIDE_MAX)
+            } else {
+                (&mut f.tall_size, F::TALL_MIN, F::TALL_MAX)
+            };
+            ui.horizontal(|ui| {
+                ui.label(tr("Card width"));
+                ui.add(egui::Slider::new(&mut size[0], lo[0]..=hi[0]).step_by(10.0).suffix(" px"));
+            });
+            ui.horizontal(|ui| {
+                ui.label(tr("Card height"));
+                ui.add(egui::Slider::new(&mut size[1], lo[1]..=hi[1]).step_by(10.0).suffix(" px"));
+            });
+            hint(ui, tr("While unlocked, drag the bottom-right corner of the card to resize it."));
+        }
+    }
+    ui.horizontal(|ui| {
+        ui.label(tr("Text size"));
+        ui.add(egui::Slider::new(&mut f.font_size, F::FONT_MIN..=F::FONT_MAX).step_by(1.0).suffix(" pt"));
+    });
+    if f.theme != FloatingTheme::TextOnly {
+        ui.horizontal(|ui| {
+            ui.label(tr("Background opacity"));
+            ui.add(egui::Slider::new(&mut f.opacity, 0.2..=1.0).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)));
+        });
+    }
+    ui.horizontal(|ui| {
+        if f.position.is_some() && ui.small_button(tr("Reset position")).clicked() {
+            f.position = None;
+        }
+        let d = F::default();
+        let sized = match f.layout {
+            FloatingLayout::Bar => f.width != d.width || f.font_size != d.font_size,
+            FloatingLayout::Wide => f.wide_size != d.wide_size,
+            FloatingLayout::Tall => f.tall_size != d.tall_size,
+        };
+        if sized && ui.small_button(tr("Reset size")).clicked() {
+            match f.layout {
+                FloatingLayout::Bar => {
+                    f.width = d.width;
+                    f.font_size = d.font_size;
+                }
+                FloatingLayout::Wide => f.wide_size = d.wide_size,
+                FloatingLayout::Tall => f.tall_size = d.tall_size,
+            }
+        }
+    });
+    hint(ui, tr("Hover the floating lyrics to drag them or use their buttons. Locked, they stay put; rest the mouse on the small padlock in their corner to unlock."));
+}
+
 fn hint(ui: &mut Ui, text: &str) {
     ui.label(RichText::new(text).size(12.0).color(TEXT_DIM));
 }
@@ -183,6 +292,9 @@ pub fn show(ui: &mut Ui, s: &mut AppSettings, sc: SettingsCtx) -> Vec<SettingsEv
         ui.label(RichText::new(tr("Providers (top = highest priority)")).color(TEXT));
         provider_editor(ui, s);
     });
+
+    // ---- Floating lyrics (desktop widget) ----------------------------------------
+    group(ui, tr("Floating lyrics"), |ui| floating_lyrics_section(ui, &mut s.lyrics.floating));
 
     search::section(ui, "downloads", "offline cache", |ui| crate::downloads::ui::settings_section(ui, s));
     search::section(ui, "account", "youtube google sign in", |ui| crate::account::settings_section(ui, s));

@@ -151,6 +151,8 @@ pub struct MochyApp {
     update_cancel: Option<Arc<AtomicBool>>,
     /// The user clicked "Check for updates" while a check was already running.
     update_check_manual: bool,
+    /// Floating desktop lyrics window.
+    floating: crate::ui::floating_lyrics::FloatingLyrics,
     // --- Mix It (custom playlist transitions) ---
     mixit: crate::mixit::ui::MixItUi,
 }
@@ -300,8 +302,9 @@ impl MochyApp {
             update_dl_id: 0,
             update_cancel: None,
             update_check_manual: false,
+            floating: Default::default(),
             mixit: crate::mixit::ui::MixItUi::new(Some(svc.clone())),
-            shots: std::env::var_os("MOCHY_SHOTS").map(|d| ShotRunner { dir: d.into(), started: std::time::Instant::now(), step: 0, taken: false }),
+            shots: std::env::var_os("MOCHY_SHOTS").map(|d| ShotRunner { dir: d.into(), started: std::time::Instant::now(), step: 0, taken: false, video_started: false }),
             svc,
             browse: Default::default(),
         };
@@ -833,6 +836,7 @@ impl MochyApp {
                     });
                 }
             }
+            Action::FloatingLyrics { unlock } => self.floating_lyrics_cmd(unlock),
             Action::Transitions(t) => crate::ui::transitions_ui::apply(&mut self.player, &mut self.settings, t),
             Action::Browse(a) => {
                 let effects = self.browse.apply(a, &self.svc, &self.data);
@@ -1372,6 +1376,7 @@ impl MochyApp {
                     lyrics_scale: self.settings.lyrics.text_size,
                     lyrics_enabled: self.settings.lyrics.show,
                     lyrics_global_offset_ms: self.settings.lyrics.global_offset_ms,
+                    floating_lyrics: (self.settings.lyrics.floating.enabled, self.settings.lyrics.floating.locked),
                 };
                 pages::now_playing::expanded(ui, &mut cx, &now, &d, &mut self.np_tab, &mut self.np, &mut self.lyrics_view, grad);
             });
@@ -1427,6 +1432,7 @@ impl MochyApp {
                         lyrics_scale: self.settings.lyrics.text_size,
                         lyrics_enabled: self.settings.lyrics.show,
                         lyrics_global_offset_ms: self.settings.lyrics.global_offset_ms,
+                        floating_lyrics: (self.settings.lyrics.floating.enabled, self.settings.lyrics.floating.locked),
                     };
                     pages::now_playing::tab_content(ui, &mut cx, tab, &now, &d, &mut self.np, &mut self.lyrics_view);
                 });
@@ -1662,12 +1668,31 @@ impl eframe::App for MochyApp {
         if self.player.is_playing() {
             ctx.request_repaint_after(Duration::from_millis(250));
         }
+        // Floating lyrics live in a child viewport that needs `ui` passes even
+        // while the main window is hidden in the tray or minimized.
+        if self.settings.lyrics.floating.enabled {
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
+        }
+    }
+
+    /// Transparent clear colour, so the floating lyrics window can be
+    /// see-through (the main window paints its own opaque panels).
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        [0.0; 4]
     }
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         // UI language, pushed before drawing so every tr() this frame agrees.
         crate::ui::i18n::set_lang(self.settings.appearance.language);
+        // Hidden in the tray: this pass only runs for the floating lyrics
+        // (`RequestPaintWhileHidden` in `logic`), so skip the whole app UI.
+        let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
+        if self.hidden_to_tray || minimized {
+            self.floating_lyrics_frame(&ctx);
+            self.apply_actions();
+            return;
+        }
         crate::ui::pace::update(&ctx);
         crate::pages::player_styles::begin_frame(&ctx, &mut self.settings, self.player.current(), self.player.volume);
         self.images.begin_frame();
@@ -1713,6 +1738,7 @@ impl eframe::App for MochyApp {
         if let Some(t) = self.copy_request.take() {
             ctx.copy_text(t);
         }
+        self.floating_lyrics_frame(&ctx);
         self.apply_actions();
         self.run_shots(&ctx);
         // Settings changed by actions (volume/shuffle) are picked up next frame.
@@ -1794,6 +1820,8 @@ struct ShotRunner {
     started: std::time::Instant,
     step: usize,
     taken: bool,
+    /// `MOCHY_SHOTS_VIDEO` was started (once, even over a restored queue).
+    video_started: bool,
 }
 
 impl MochyApp {
@@ -1839,11 +1867,10 @@ impl MochyApp {
             self.np_tab = SideTab::Lyrics;
         }
         // Start a song for the Now Playing shot (`MOCHY_SHOTS_VIDEO=<videoId>`).
-        if sr.step == 0
-            && !sr.taken
-            && self.player.current().is_none()
+        if !sr.video_started
             && let Ok(vid) = std::env::var("MOCHY_SHOTS_VIDEO")
         {
+            sr.video_started = true;
             let mut song = mochy_core::models::Song::remote(vid.clone(), "Loading…");
             song.thumbnail_url = Some(format!("https://i.ytimg.com/vi/{vid}/hqdefault.jpg"));
             self.player.play_with_radio(song);
@@ -1896,6 +1923,88 @@ impl MochyApp {
     }
 }
 
+// ---- floating desktop lyrics ----
+impl MochyApp {
+    /// Feed the floating lyrics window and handle what was clicked in it.
+    fn floating_lyrics_frame(&mut self, ctx: &egui::Context) {
+        use crate::ui::floating_lyrics::FloatAction;
+        use mochy_core::settings::FloatingLyricsSettings;
+        let mut cfg = self.settings.lyrics.floating.clone();
+        cfg.sanitize();
+        if cfg.enabled {
+            self.ensure_lyrics();
+        }
+        let song = self.player.current().cloned();
+        let cover = if cfg.enabled && cfg.show_cover {
+            song.as_ref().and_then(crate::images::song_src).and_then(|src| self.images.get(&src, THUMB_PX))
+        } else {
+            None
+        };
+        let offset = song.as_ref().map_or(0, |s| s.lyrics_offset_ms) + self.settings.lyrics.global_offset_ms;
+        self.floating.frame(
+            ctx,
+            &cfg,
+            self.settings.lyrics.show,
+            &self.lyrics,
+            song.as_ref(),
+            self.player.pos,
+            self.player.duration.unwrap_or(0.0),
+            self.player.is_playing(),
+            offset,
+            cover,
+            self.accent,
+        );
+        let out = self.floating.take();
+        let f = &mut self.settings.lyrics.floating;
+        if let Some(p) = out.moved_to
+            && f.enabled
+            && f.position != Some(p)
+        {
+            f.position = Some(p);
+        }
+        if let Some(size) = out.resized_to
+            && f.enabled
+        {
+            match f.layout {
+                mochy_core::settings::FloatingLayout::Wide => f.wide_size = size,
+                mochy_core::settings::FloatingLayout::Tall => f.tall_size = size,
+                mochy_core::settings::FloatingLayout::Bar => {}
+            }
+            f.sanitize();
+        }
+        for a in out.actions {
+            match a {
+                FloatAction::Prev => self.player.prev(),
+                FloatAction::Toggle => self.player.toggle(),
+                FloatAction::Next => self.player.next(),
+                FloatAction::Bigger | FloatAction::Smaller => {
+                    let f = &mut self.settings.lyrics.floating;
+                    let step = if a == FloatAction::Bigger { 2.0 } else { -2.0 };
+                    f.font_size = (f.font_size + step).clamp(FloatingLyricsSettings::FONT_MIN, FloatingLyricsSettings::FONT_MAX);
+                }
+                FloatAction::Lock => {
+                    self.settings.lyrics.floating.locked = true;
+                    self.toast(tr("Floating lyrics locked — hover the small padlock in their corner to unlock"));
+                }
+                FloatAction::Close => self.settings.lyrics.floating.enabled = false,
+                FloatAction::ShowApp => self.show_window(ctx),
+                FloatAction::Unlock => self.settings.lyrics.floating.locked = false,
+            }
+        }
+    }
+
+    /// Now Playing button / tray menu: toggle the floating lyrics, or unlock them.
+    fn floating_lyrics_cmd(&mut self, unlock: bool) {
+        let f = &mut self.settings.lyrics.floating;
+        if unlock {
+            f.enabled = true;
+            f.locked = false;
+        } else {
+            f.enabled = !f.enabled;
+        }
+    }
+}
+
 // ---- run in background (tray) ----
 impl MochyApp {
     /// Close → hide to tray when background mode is on; keep the tray icon in sync.
@@ -1937,6 +2046,8 @@ impl MochyApp {
             TrayCmd::Toggle => self.player.toggle(),
             TrayCmd::Next => self.player.next(),
             TrayCmd::Prev => self.player.prev(),
+            TrayCmd::FloatingLyrics => self.floating_lyrics_cmd(false),
+            TrayCmd::FloatingLyricsUnlock => self.floating_lyrics_cmd(true),
             TrayCmd::Quit => {
                 self.quitting = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
