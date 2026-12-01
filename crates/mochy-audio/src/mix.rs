@@ -78,6 +78,9 @@ pub(crate) struct Lane {
     skip_pending: f64,
     decoded: Vec<f32>,
     filtered: Vec<f32>,
+    /// Wall seconds spent in the rate pipeline while it was stretching
+    /// (the crossmix stretch watch reads and clears it).
+    stretch_secs: f64,
 }
 
 impl Lane {
@@ -106,6 +109,7 @@ impl Lane {
             skip_pending: 0.0,
             decoded: Vec::new(),
             filtered: Vec::new(),
+            stretch_secs: 0.0,
         }
     }
 
@@ -183,7 +187,12 @@ impl Lane {
                     if skipped > 0 {
                         self.skip_pending += skipped as f64 / self.info.sample_rate.max(1) as f64;
                     }
+                    let stretching = self.effective().tempo != 1.0;
+                    let t0 = stretching.then(std::time::Instant::now);
                     self.pipe.process(&self.filtered, &mut self.buf);
+                    if let Some(t0) = t0 {
+                        self.stretch_secs += t0.elapsed().as_secs_f64();
+                    }
                     if self.skipper.in_long_silence() && self.instant {
                         self.instant_hop();
                     } else if !self.skipper.in_long_silence() {
@@ -310,6 +319,49 @@ struct Mix {
     pi: FxParams,
     block_out: Vec<f32>,
     block_in: Vec<f32>,
+    // --- crossmix without tempo change: automatic fallback ---
+    watch: StretchWatch,
+    /// Set by `mix_block` the moment stretching is given up (reported once).
+    stretch_refused: bool,
+}
+
+/// Watches what time-stretching costs during a mix: when the stretcher eats
+/// more than half of real time on this machine, the mix carries on at the
+/// songs' own speeds and later mixes are planned without tempo changes
+/// (desktop take on Android's "phones that refuse speed changes").
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct StretchWatch {
+    audio_secs: f64,
+    cpu_secs: f64,
+    refused: bool,
+}
+
+impl StretchWatch {
+    /// Seconds of audio the verdict is taken over.
+    pub const WINDOW_SECS: f64 = 2.0;
+    /// Share of real time stretching may take.
+    pub const MAX_LOAD: f64 = 0.5;
+
+    /// Account `cpu` seconds of stretching for `audio` seconds of output;
+    /// `true` exactly once, when stretching is given up.
+    pub fn observe(&mut self, cpu: f64, audio: f64) -> bool {
+        if self.refused {
+            return false;
+        }
+        self.cpu_secs += cpu;
+        self.audio_secs += audio;
+        if self.audio_secs < Self::WINDOW_SECS {
+            return false;
+        }
+        let load = self.cpu_secs / self.audio_secs;
+        self.cpu_secs = 0.0;
+        self.audio_secs = 0.0;
+        if load > Self::MAX_LOAD {
+            self.refused = true;
+            return true;
+        }
+        false
+    }
 }
 
 enum Stage {
@@ -600,7 +652,11 @@ pub(crate) fn run_lanes(s: DecoderStart) -> (rtrb::Producer<f32>, Arc<crate::out
             }
             Stage::Mixing(mut m) => {
                 let idx = feeder.index();
-                match mix_block(&mut m, &mut feeder.pending, idx, &cancel) {
+                let r = mix_block(&mut m, &mut feeder.pending, idx, &cancel);
+                if std::mem::take(&mut m.stretch_refused) {
+                    let _ = events.send(Event::StretchRefused);
+                }
+                match r {
                     Ok(true) => Stage::Mixing(m),
                     Ok(false) => {
                         // over: the incoming song plays on alone
@@ -701,6 +757,12 @@ fn start_mix(out: Lane, n: Pending, plan: Plan, out_rate: u32, silence: SkipSile
     let mut fx_in = LaneFx::new(out_rate);
     fx_out.set_gain(1.0);
     fx_in.set_gain(0.0);
+    // spin-backs, tape stops and loop rolls play from a recording of the outgoing song
+    if plan.mix_it.map_or(plan.style.uses_deck(), |s| s.out_effect.uses_deck()) {
+        fx_out.enable_deck();
+    }
+    out.stretch_secs = 0.0;
+    inc.stretch_secs = 0.0;
     Mix {
         out,
         inc,
@@ -715,13 +777,15 @@ fn start_mix(out: Lane, n: Pending, plan: Plan, out_rate: u32, silence: SkipSile
         pi: FxParams::default(),
         block_out: vec![0.0; MIX_BLOCK * 2],
         block_in: vec![0.0; MIX_BLOCK * 2],
+        watch: StretchWatch::default(),
+        stretch_refused: false,
     }
 }
 
 /// The beat (switch point) the app's "current track" moves to the incoming
 /// song: the start for a plain crossfade, the swap for a mix.
 fn switch_beat(plan: &Plan) -> f32 {
-    if plan.style == Style::PlainFade { 0.0 } else { plan.swap_beat as f32 }
+    if plan.style == Style::PlainFade && plan.mix_it.is_none() { 0.0 } else { plan.effective_swap() }
 }
 
 /// Render one block of the hand-over into `out`. `Ok(false)` = finished.
@@ -730,8 +794,8 @@ fn mix_block(m: &mut Mix, out: &mut Vec<f32>, idx: u64, cancel: &AtomicBool) -> 
     let beat_ms = plan.out_beat_ms.max(1.0);
     let beat_at = |media_s: f64| ((media_s * 1000.0 - plan.out_start_ms as f64) / beat_ms) as f32;
     let beat = beat_at(m.out.emit_media);
-    let length = plan.length_beats as f32;
-    let swap = plan.swap_beat as f32;
+    let length = plan.effective_length();
+    let swap = plan.effective_swap();
 
     if beat >= plan.end_beat() || (m.out.eof && m.out.available() == 0 && beat >= length && m.fx_out.tail_level() < 1e-4) {
         return Ok(false);
@@ -769,17 +833,32 @@ fn mix_block(m: &mut Mix, out: &mut Vec<f32>, idx: u64, cancel: &AtomicBool) -> 
 
     // parameters at the middle of the block
     let mid = 0.5 * (beat + beat_end);
-    plan.style.evaluate(Role::Outgoing, mid, length, swap, plan.variation, &mut m.po);
-    plan.style.evaluate(Role::Incoming, mid, length, swap, plan.variation, &mut m.pi);
-    if plan.yield_amount > 0.0 {
-        plan.style.yield_vocals(Role::Outgoing, mid, length, swap, plan.yield_amount, &mut m.po);
-        plan.style.yield_vocals(Role::Incoming, mid, length, swap, plan.yield_amount, &mut m.pi);
+    if let Some(spec) = plan.mix_it {
+        spec.evaluate(Role::Outgoing, mid, length, swap, &mut m.po);
+        spec.evaluate(Role::Incoming, mid, length, swap, &mut m.pi);
+    } else {
+        plan.style.evaluate(Role::Outgoing, mid, length, swap, plan.variation, &mut m.po);
+        plan.style.evaluate(Role::Incoming, mid, length, swap, plan.variation, &mut m.pi);
+        if plan.yield_amount > 0.0 {
+            plan.style.yield_vocals(Role::Outgoing, mid, length, swap, plan.yield_amount, &mut m.po);
+            plan.style.yield_vocals(Role::Incoming, mid, length, swap, plan.yield_amount, &mut m.pi);
+        }
     }
-    let room = if plan.style == Style::PlainFade { 1.0 } else { headroom(m.po.gain, m.pi.gain) };
+    let room = if plan.style == Style::PlainFade && plan.mix_it.is_none() { 1.0 } else { headroom(m.po.gain, m.pi.gain) };
     // levels relative to whichever song the output gain is set for
     let (rel_out, rel_in) = if m.switched { (1.0 / m.rg_ratio.max(1e-3), 1.0) } else { (1.0, m.rg_ratio) };
-    m.fx_out.process(&mut m.block_out, &m.po, room * rel_out, beat_ms);
-    m.fx_in.process(&mut m.block_in, &m.pi, room * rel_in, plan.in_media_per_beat.max(1.0));
+    let beat_step = (beat_end - beat) / frames as f32;
+    m.fx_out.process_at(&mut m.block_out, &m.po, room * rel_out, beat_ms, beat, beat_step);
+    m.fx_in.process_at(&mut m.block_in, &m.pi, room * rel_in, plan.in_media_per_beat.max(1.0), beat, beat_step);
+    // stretching that this machine can't keep up with: on at the songs' own speeds
+    let cpu = std::mem::take(&mut m.out.stretch_secs) + std::mem::take(&mut m.inc.stretch_secs);
+    if (m.out.effective().tempo != m.out.base.tempo || m.inc.effective().tempo != m.inc.base.tempo)
+        && m.watch.observe(cpu, frames as f64 / m.out.out_rate.max(1) as f64)
+    {
+        m.out.set_tempo_mul(1.0);
+        m.inc.set_tempo_mul(1.0);
+        m.stretch_refused = true;
+    }
     for i in 0..frames * 2 {
         out.push(m.block_out[i] + m.block_in[i]);
     }

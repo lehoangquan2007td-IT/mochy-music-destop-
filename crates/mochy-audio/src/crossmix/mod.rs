@@ -5,6 +5,7 @@
 pub mod analysis;
 pub(crate) mod bars;
 pub mod fx;
+pub mod mixit;
 pub mod planner;
 pub mod styles;
 pub mod worker;
