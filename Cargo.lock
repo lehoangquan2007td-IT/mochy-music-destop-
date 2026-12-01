@@ -3060,6 +3060,7 @@ dependencies = [
 name = "mochy-innertube"
 version = "0.1.9"
 dependencies = [
+ "base64 0.22.1",
  "mochy-core",
  "rand 0.10.3",
  "reqwest",
@@ -3068,6 +3069,7 @@ dependencies = [
  "sha1",
  "thiserror 2.0.21",
  "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -3114,6 +3116,9 @@ dependencies = [
  "mochy-innertube",
  "mochy-storage",
  "serde_json",
+ "webview2-com",
+ "windows 0.62.2",
+ "winit",
  "wry",
 ]
 

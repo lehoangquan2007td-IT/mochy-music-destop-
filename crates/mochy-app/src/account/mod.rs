@@ -31,6 +31,7 @@ use crate::services::{AppMsg, Services};
 use crate::ui::i18n::tr;
 use store::{AccountFile, Session, SyncCounts};
 
+pub use signin::js_helper_config;
 pub use ui::{corner_button, settings_section};
 
 /// Automatic sync on start runs at most this often.

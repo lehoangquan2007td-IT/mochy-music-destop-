@@ -7,9 +7,11 @@
 //! Browse/search/next use the `WEB_REMIX` client against
 //! `music.youtube.com`. Streams follow the Kotlin client walk
 //! (`YTPlayerUtils.kt`): **VISIONOS first** (direct URLs that serve the whole
-//! file, no PoToken, its own visitor id), then the untokened native clients.
-//! Clients that need a BotGuard PoToken or JS signature/`n` deciphering
-//! (WEB_REMIX, WEB, TV/embedded) are skipped — that needs a JS engine.
+//! file, no PoToken, its own visitor id), then — in Android's order — the
+//! web/TV clients whose URLs need YouTube's player JS (signature/`n`) and,
+//! for WEB_REMIX/TVHTML5, a BotGuard PoToken, interleaved with the untokened
+//! native clients. That JS runs in the `mochy-signin --js-helper` WebView2
+//! process ([`js`]); without the helper those clients are skipped.
 //! Every candidate URL is validated with a ranged GET at its last byte
 //! (`contentLength - 1`, or byte 1 MiB when unknown) because untokened URLs
 //! are cut off after ~786 KB.
@@ -30,6 +32,7 @@ use thiserror::Error;
 pub mod account;
 pub mod auth;
 pub mod explore;
+pub mod js;
 pub mod parse;
 mod stream;
 pub mod youtube_home;
@@ -85,6 +88,9 @@ pub mod clients {
         pub use_signature_timestamp: bool,
         pub use_web_po_tokens: bool,
         pub is_embedded: bool,
+        /// Its URLs are ciphered and/or carry an `n` that YouTube's player
+        /// JS must solve (web/TV clients). Needs the JS helper.
+        pub needs_js_player: bool,
     }
 
     impl ClientSpec {
@@ -108,12 +114,13 @@ pub mod clients {
                 use_signature_timestamp: false,
                 use_web_po_tokens: false,
                 is_embedded: false,
+                needs_js_player: false,
             }
         }
 
         /// Web clients that carry the signed-in cookie (Kotlin `loginSupported`).
         pub fn login_supported(&self) -> bool {
-            matches!(self.name, "WEB_REMIX" | "WEB")
+            matches!(self.name, "WEB_REMIX" | "WEB" | "WEB_CREATOR" | "TVHTML5" | "TVHTML5_SIMPLY_EMBEDDED_PLAYER")
         }
 
         /// Native apps send no Origin/Referer headers.
@@ -139,12 +146,56 @@ pub mod clients {
         }
     }
 
-    pub const WEB: ClientSpec = ClientSpec { use_web_po_tokens: false, ..ClientSpec::base("WEB", WEB_VERSION, WEB_ID, WEB_UA) };
+    /// youtube.com's web player. Like Android it gets no PoToken; unlike
+    /// Android it sends the `signatureTimestamp` (its URLs are ciphered and
+    /// the player script is at hand anyway).
+    pub const WEB: ClientSpec = ClientSpec {
+        use_web_po_tokens: false,
+        use_signature_timestamp: true,
+        needs_js_player: true,
+        ..ClientSpec::base("WEB", WEB_VERSION, WEB_ID, WEB_UA)
+    };
 
     pub const WEB_REMIX: ClientSpec = ClientSpec {
         use_signature_timestamp: true,
         use_web_po_tokens: true,
+        needs_js_player: true,
         ..ClientSpec::base("WEB_REMIX", WEB_REMIX_VERSION, WEB_REMIX_ID, WEB_UA)
+    };
+
+    /// YouTube Studio's web player (signed-in only).
+    pub const WEB_CREATOR: ClientSpec = ClientSpec {
+        login_required: true,
+        use_signature_timestamp: true,
+        needs_js_player: true,
+        ..ClientSpec::base("WEB_CREATOR", "1.20260708.06.00", "62", WEB_UA)
+    };
+
+    /// The TV app (signed-in only, PoToken like WEB_REMIX).
+    pub const TVHTML5: ClientSpec = ClientSpec {
+        login_required: true,
+        use_signature_timestamp: true,
+        use_web_po_tokens: true,
+        needs_js_player: true,
+        ..ClientSpec::base(
+            "TVHTML5",
+            "7.20260707.07.00",
+            "7",
+            "Mozilla/5.0(SMART-TV; Linux; Tizen 4.0.0.2) AppleWebkit/605.1.15 (KHTML, like Gecko) SamsungBrowser/9.2 TV Safari/605.1.15",
+        )
+    };
+
+    /// The embedded TV player (no login needed; sends `thirdParty.embedUrl`).
+    pub const TVHTML5_SIMPLY_EMBEDDED_PLAYER: ClientSpec = ClientSpec {
+        use_signature_timestamp: true,
+        is_embedded: true,
+        needs_js_player: true,
+        ..ClientSpec::base(
+            "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
+            "2.0",
+            "85",
+            "Mozilla/5.0 (PlayStation; PlayStation 4/12.02) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/15.4 Safari/605.1.15",
+        )
     };
 
     /// The YouTube app on Apple Vision Pro — main stream client.
@@ -250,17 +301,24 @@ pub mod clients {
         )
     };
 
-    /// Stream client walk (Kotlin `STREAM_FALLBACK_CLIENTS` order) restricted
-    /// to clients that hand out direct URLs without login, PoToken or JS
-    /// deciphering. Only VISIONOS has been measured to serve full files; the
-    /// rest usually fail validation (cut off at ~786 KB) but cost one request.
+    /// Stream client walk, Kotlin `STREAM_FALLBACK_CLIENTS` order. VISIONOS
+    /// first (direct URLs that serve the whole file, no PoToken). The web/TV
+    /// clients (`needs_js_player`) are tried only when the JS helper is
+    /// available, login-required ones only when signed in. The untokened
+    /// native clients usually fail validation (cut off at ~786 KB) but cost
+    /// one request each.
     pub const STREAM_WALK: &[ClientSpec] = &[
         VISIONOS,
+        WEB_REMIX,
+        WEB,
+        WEB_CREATOR,
         IPADOS,
         ANDROID_VR_1_43_32,
         ANDROID_VR_1_61_48,
         ANDROID_VR_1_65_10,
         ANDROID_VR_NO_AUTH,
+        TVHTML5_SIMPLY_EMBEDDED_PLAYER,
+        TVHTML5,
         ANDROID_CREATOR,
         MOBILE,
     ];
@@ -413,6 +471,10 @@ pub enum YtmError {
     /// HTTP 429: YouTube is limiting this network; retry in a few minutes.
     #[error("rate limited by YouTube (HTTP 429)")]
     RateLimited,
+    /// VISIONOS got "confirm you're not a bot" (twice, or is resting after
+    /// it) and no other client served the song.
+    #[error("YouTube wants a bot check from this network ({0})")]
+    BotCheck(String),
 }
 
 pub type YtmResult<T> = Result<T, YtmError>;
@@ -447,6 +509,9 @@ struct Inner {
     session_expired: std::sync::atomic::AtomicBool,
     /// Seeds of mixes seen on youtube.com (playlist id → watch endpoint).
     mix_seeds: Mutex<HashMap<String, youtube_home::MixSeed>>,
+    /// JS side of the stream walk (player script, PoTokens); `None` until
+    /// the app configures the helper.
+    js: RwLock<Option<Arc<dyn js::JsBackend>>>,
 }
 
 /// InnerTube client. `Clone` is cheap and shares state (visitor data,
@@ -777,10 +842,31 @@ impl YtmClient {
     /// Sign in (`Some`) or out (`None`). Signed in, every `WEB_REMIX`/`WEB`
     /// call (home, search, browse, next, library) carries the cookie and a
     /// `SAPISIDHASH`, so YouTube answers for that account. Streams stay
-    /// anonymous.
+    /// anonymous, except the player requests of the web/TV fallback clients
+    /// (WEB_REMIX, WEB, WEB_CREATOR, TVHTML5…), which carry the account like
+    /// on Android.
     pub fn set_auth(&self, auth: Option<YtAuth>) {
         *self.inner.auth.write().expect("auth lock") = auth.filter(|a| !a.cookie.is_empty());
         self.inner.session_expired.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Enable the web/TV stream clients: their JS (signature/`n`
+    /// challenges, BotGuard PoTokens) runs in `cfg.helper_exe --js-helper`,
+    /// started on first need and closed after `cfg.idle` without use.
+    pub fn configure_js_helper(&self, cfg: js::JsConfig) {
+        let runtime: Arc<dyn js::JsBackend> = Arc::new(js::JsRuntime::new(self.http.clone(), cfg));
+        self.set_js_backend(Some(runtime));
+    }
+
+    /// Replace the JS backend (`None` disables the JS clients; tests plug
+    /// a mock in here).
+    pub fn set_js_backend(&self, backend: Option<Arc<dyn js::JsBackend>>) {
+        *self.inner.js.write().expect("js lock") = backend;
+    }
+
+    /// The JS backend, when configured.
+    pub fn js_backend(&self) -> Option<Arc<dyn js::JsBackend>> {
+        self.inner.js.read().expect("js lock").clone()
     }
 
     /// Current session (with any rotated cookies merged in).
@@ -1053,9 +1139,31 @@ mod unit {
     }
 
     #[test]
-    fn stream_walk_has_no_unusable_clients() {
-        assert_eq!(clients::STREAM_WALK[0], clients::VISIONOS);
-        assert!(clients::STREAM_WALK.iter().all(|c| !c.login_required && !c.use_web_po_tokens));
+    fn stream_walk_follows_android_order() {
+        let names: Vec<(&str, &str)> = clients::STREAM_WALK.iter().map(|c| (c.name, c.version)).collect();
+        assert_eq!(
+            names,
+            vec![
+                ("VISIONOS", "1.04"),
+                ("WEB_REMIX", clients::WEB_REMIX_VERSION),
+                ("WEB", clients::WEB_VERSION),
+                ("WEB_CREATOR", "1.20260708.06.00"),
+                ("IOS", "21.03.3"),
+                ("ANDROID_VR", "1.43.32"),
+                ("ANDROID_VR", "1.61.48"),
+                ("ANDROID_VR", "1.65.10"),
+                ("ANDROID_VR", "1.61.48"),
+                ("TVHTML5_SIMPLY_EMBEDDED_PLAYER", "2.0"),
+                ("TVHTML5", "7.20260707.07.00"),
+                ("ANDROID_CREATOR", "25.03.101"),
+                ("ANDROID", "21.26.364"),
+            ]
+        );
+        // PoTokens only for JS clients; own visitor ids only for native ones.
+        assert!(clients::STREAM_WALK.iter().all(|c| !c.use_web_po_tokens || c.needs_js_player));
+        assert!(clients::STREAM_WALK.iter().filter(|c| c.own_visitor_id).all(|c| !c.needs_js_player));
+        let login_only: Vec<&str> = clients::STREAM_WALK.iter().filter(|c| c.login_required).map(|c| c.name).collect();
+        assert_eq!(login_only, ["WEB_CREATOR", "TVHTML5"]);
     }
 }
 

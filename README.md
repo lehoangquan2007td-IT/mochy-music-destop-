@@ -115,7 +115,7 @@ GPL-3.0) written in **pure Rust** (no Node/Electron): `egui` GUI, `symphonia` +
 | `mochy-lyrics` | Lyrics providers, LRC/TTML parsing, Android-compatible scoring |
 | `mochy-storage` | SQLite (Room-v43-compatible schema), lenient/atomic settings, cache paths |
 | `mochy-app` | eframe/egui desktop app |
-| `mochy-signin` | Google sign-in window (WebView2 via `wry`), run by `mochy-app` on demand; prints the session to its parent |
+| `mochy-signin` | Google sign-in window (WebView2 via `wry`), run by `mochy-app` on demand; prints the session to its parent. `--js-helper`: hidden JS runtime for the stream fallback clients |
 
 ## 🔧 Build & run
 
@@ -140,6 +140,8 @@ only the sign-in window is unavailable (pasting a cookie still works).
 - `mochy-app --smoke "<query>" --secs N` — headless end-to-end: search → resolve → play → seek → skip.
 - `MOCHY_SHOTS=<dir> [MOCHY_SHOTS_VIDEO=<videoId>] mochy-app` — screenshots of each page, then exit.
 - `cargo run -p mochy-innertube --example ytm_smoke` — live YouTube Music API + stream check.
+- `cargo run -p mochy-innertube --example js_fallback -- [videoIds]` — stream walk with VISIONOS
+  forced off, through the JS helper (build `mochy-signin` first).
 - `YT_COOKIE="…" cargo run -p mochy-innertube --example yt_account_smoke` — account info, library,
   youtube.com mixes (without `YT_COOKIE`: mix playback only).
 - `MOCHY_YT_SIGNIN=1 mochy-app` — open the Google sign-in window at start.
@@ -149,10 +151,12 @@ only the sign-in window is unavailable (pasting a cookie still works).
 
 ## ⚠️ Known limitations
 
-- YouTube streams come from a single client (VISIONOS, no PoToken). YouTube intermittently
-  refuses it ("stream cut off" / bot check); playback then fails until it recovers. Auto-skip
-  stops after 3 consecutive failures to avoid making it worse. The Android app's extra
-  fallbacks (InnerTubeX backend, player-JS signature deciphering) are not ported.
+- YouTube streams come from VISIONOS (no PoToken) first. When YouTube refuses it, the walk
+  falls back to WEB_REMIX & co. like Android: their signature/`n` challenges and BotGuard
+  PoToken run in `mochy-signin.exe --js-helper` (a hidden WebView2 with no network of its own,
+  closed after 60 s idle). Without `mochy-signin.exe`/WebView2 those clients are skipped and
+  only the untokened clients remain (usually cut off). Auto-skip stops after 3 consecutive
+  failures. Android's InnerTubeX backend is not ported.
 - YouTube account sync is one-way (YouTube → Mochy): likes, playlist edits and listening in Mochy
   are not sent back to YouTube. Mixes from youtube.com and the personal home need a signed-in account.
 - Not yet ported: Shazam recognition, music videos and
