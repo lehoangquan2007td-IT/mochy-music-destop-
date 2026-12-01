@@ -245,8 +245,8 @@ fn playlist_sort_bar(ui: &mut Ui, st: &mut crate::browse::BrowseState) {
     ui.add_space(8.0);
 }
 
-/// Local (DB) playlist page.
-pub fn local_playlist(ui: &mut Ui, cx: &mut Ctx, pl: Option<&Playlist>, songs: Option<&Arc<Vec<Song>>>, st: &mut crate::browse::BrowseState) {
+/// Local (DB) playlist page (sort bar + Mix It mode).
+pub fn local_playlist(ui: &mut Ui, cx: &mut Ctx, pl: Option<&Playlist>, songs: Option<&Arc<Vec<Song>>>, st: &mut crate::browse::BrowseState, mixit: &mut crate::mixit::ui::MixItUi) {
     let Some(pl) = pl else {
         ui.label(RichText::new(tr("Playlist not found")).color(TEXT_DIM));
         return;
@@ -266,7 +266,10 @@ pub fn local_playlist(ui: &mut Ui, cx: &mut Ctx, pl: Option<&Playlist>, songs: O
     let id = pl.id.clone();
     let cover_editable = crate::playlist_cover::can_edit(pl);
     let custom_cover = crate::playlist_cover::has_custom(pl);
+    let song_count = list.len();
     header(ui, cx, src.as_ref(), false, tr("Your playlist"), &pl.name, &sub, pl.description.as_deref(), Some(list), |ui, cx| {
+        // Mix It: craft the transitions between this playlist's songs
+        mixit.header_button(ui, cx, &id, song_count);
         if widgets::accent_button(ui, Icon::More, tr("Rename"), cx.accent, false).clicked() {
             cx.act(Action::RenamePlaylist(id.clone()));
         }
@@ -294,9 +297,11 @@ pub fn local_playlist(ui: &mut Ui, cx: &mut Ctx, pl: Option<&Playlist>, songs: O
         return;
     }
     playlist_sort_bar(ui, st);
+    mixit.bar(ui, cx, &pl.id, list);
     // Moving songs edits the custom order, so only while it's the one shown.
+    // Mix It connectors follow the order on screen, which is also the play order.
     let reorder = cover_editable && st.lib_view.playlist_songs.reorderable() && list.len() > 1;
-    widgets::song_list(ui, cx, list, RowOpts { show_album: true, playlist_ctx: Some(&pl.id), reorder, ..Default::default() });
+    mixit.song_list(ui, cx, &pl.id, list, RowOpts { show_album: true, playlist_ctx: Some(&pl.id), reorder, ..Default::default() });
 }
 
 /// Reuse an `Arc<Vec<Song>>` across frames for the same page id.

@@ -66,9 +66,53 @@ pub struct TrackAnalysis {
     pub brightness: Vec<f32>,
     pub vibe: Vibe,
     pub vocal: Vec<f32>,
+    /// 32 Hz amplitude envelope (0..1) for the Mix It waveform deck.
+    pub waveform: Vec<f32>,
 }
 
+/// Buckets per second of [`TrackAnalysis::waveform`] (`WaveformRateHz`).
+pub const WAVEFORM_RATE_HZ: f32 = 32.0;
+
 impl TrackAnalysis {
+    /// Waveform amplitude (0..1) at `ms`, interpolated (falls back to the
+    /// per-second energy).
+    pub fn waveform_at(&self, ms: i64) -> f32 {
+        if ms < 0 {
+            return 0.0;
+        }
+        let (curve, rate) = if !self.waveform.is_empty() {
+            (&self.waveform, WAVEFORM_RATE_HZ)
+        } else if !self.energy.is_empty() {
+            (&self.energy, 1.0)
+        } else {
+            return 0.0;
+        };
+        let pos = ms as f32 / 1000.0 * rate;
+        let i = pos as usize;
+        if i + 1 >= curve.len() {
+            return *curve.last().unwrap_or(&0.0);
+        }
+        curve[i] + (curve[i + 1] - curve[i]) * (pos - i as f32)
+    }
+
+    /// `(peak, body)` over `[start_ms, end_ms]`, so each drawn bar catches
+    /// every transient and gets a brighter core (`waveformSlice`).
+    pub fn waveform_slice(&self, start_ms: i64, end_ms: i64) -> (f32, f32) {
+        if end_ms <= 0 {
+            return (0.0, 0.0);
+        }
+        if self.waveform.is_empty() {
+            let v = self.waveform_at((start_ms + end_ms) / 2);
+            return (v, v * 0.7);
+        }
+        let last = self.waveform.len() - 1;
+        let from = ((start_ms.max(0) as f32 / 1000.0 * WAVEFORM_RATE_HZ) as usize).min(last);
+        let to = ((end_ms.max(start_ms) as f32 / 1000.0 * WAVEFORM_RATE_HZ) as usize).clamp(from, last);
+        let slice = &self.waveform[from..=to];
+        let peak = slice.iter().copied().fold(0.0f32, f32::max);
+        (peak, slice.iter().sum::<f32>() / slice.len() as f32)
+    }
+
     pub fn beat_ms(&self) -> Option<f32> {
         self.bpm.map(|b| 60_000.0 / b)
     }
@@ -180,6 +224,10 @@ impl TrackAnalysis {
         prefix(&mut self.bass, 0.5);
         prefix(&mut self.brightness, 0.5);
         prefix(&mut self.vocal, 0.0);
+        let wpad = (offset_ms.max(0) as f32 / 1000.0 * WAVEFORM_RATE_HZ) as usize;
+        let mut w = vec![0.0; wpad];
+        w.append(&mut self.waveform);
+        self.waveform = w;
         self
     }
 }
@@ -444,6 +492,7 @@ impl StreamingTrackAnalyzer {
         let (lead_in, trail) = silence_bounds(&self.rms, analyzed_ms);
         let (loud, bass, bright) = per_second_curves(&self.rms, &self.low, &self.centroid);
         let vocal = vocal_curve(&self.lead, &self.lead_share, &self.tonality, &self.rms);
+        let waveform = waveform_envelope(&self.rms);
         let vibe = Vibe {
             energy: overall_energy(&self.rms, &onset),
             danceability: (tempo.map_or(0.0, |t| t.1) * 0.7 + pulse_strength(&beats, &onset) * 0.3).clamp(0.0, 1.0),
@@ -468,8 +517,49 @@ impl StreamingTrackAnalyzer {
             brightness: bright,
             vibe,
             vocal,
+            waveform,
         })
     }
+}
+
+/// 32 Hz high-contrast peak envelope (0..1) keeping drum transients,
+/// vocal phrases and drops (`waveformEnvelope`).
+fn waveform_envelope(rms: &[f32]) -> Vec<f32> {
+    if rms.is_empty() {
+        return Vec::new();
+    }
+    let buckets = ((rms.len() as f32 / FRAMES_PER_SECOND * WAVEFORM_RATE_HZ) as usize).max(1);
+    let per = FRAMES_PER_SECOND / WAVEFORM_RATE_HZ;
+    let mut raw = vec![0f32; buckets];
+    let mut max_v = 0f32;
+    for (b, slot) in raw.iter_mut().enumerate() {
+        let from = ((b as f32 * per) as usize).min(rms.len() - 1);
+        let to = (((b + 1) as f32 * per) as usize).clamp(from + 1, rms.len());
+        let mut peak = 0f32;
+        let mut sum_sq = 0f64;
+        for &v in &rms[from..to] {
+            peak = peak.max(v);
+            sum_sq += (v * v) as f64;
+        }
+        let avg = (sum_sq / (to - from).max(1) as f64).sqrt() as f32;
+        // favour the local peak so kicks and snares stand out
+        *slot = peak * 0.85 + avg * 0.15;
+        max_v = max_v.max(*slot);
+    }
+    if max_v <= 1e-6 {
+        return vec![0.0; buckets];
+    }
+    let mut sorted = raw.clone();
+    sorted.sort_by(f32::total_cmp);
+    let floor = sorted[((sorted.len() as f32 * 0.05) as usize).min(sorted.len() - 1)];
+    let ceiling = sorted[((sorted.len() as f32 * 0.985) as usize).min(sorted.len() - 1)].max(max_v * 0.4);
+    let span = (ceiling - floor).max(1e-6);
+    raw.iter()
+        .map(|&v| {
+            let n = ((v - floor) / span).clamp(0.0, 1.0);
+            if n < 0.015 { 0.0 } else { n.powf(0.85).clamp(0.0, 1.0) }
+        })
+        .collect()
 }
 
 // flux peaks when a hit is about 3/4 along the analysis window

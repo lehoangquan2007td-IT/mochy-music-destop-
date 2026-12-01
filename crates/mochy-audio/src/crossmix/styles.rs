@@ -3,9 +3,10 @@
 //! two songs always mix the same way.
 //!
 //! Desktop renders gain, high/low cuts (with resonance), low/mid/high bands,
-//! the bass hand-off cut, echo, reverb, pan and width. Styles built on the
-//! Android renderer's deck (backspin, tape stop, loop roll), gate, flanger,
-//! bit-crush, orbit or noise riser are not ported.
+//! the vocal / instrument separator, the bass hand-off cut, echo, reverb,
+//! pan and width, plus the deck (spin-back, tape stop, loop roll), gate,
+//! flanger, bit-crush, orbit and noise riser the stunt styles and Mix It
+//! effects are built on.
 
 use std::f32::consts::PI;
 
@@ -35,6 +36,39 @@ pub struct FxParams {
     pub reverb_freeze: f32,
     pub pan: f32,
     pub width: f32,
+    // --- deck / gate / flanger / crush / orbit / noise (stunt styles, Mix It) ---
+    /// 0 untouched, 1 strips centred vocal energy in the mid band.
+    pub vocal_center_cut: f32,
+    /// 0 untouched, 1 strips wide stereo accompaniment in the mid band.
+    pub side_cut: f32,
+    pub gate_depth: f32,
+    /// Gate steps per beat (2 eighths, 4 sixteenths).
+    pub gate_division: f32,
+    pub gate_duty: f32,
+    pub flanger_mix: f32,
+    pub flanger_rate_hz: f32,
+    pub crush: f32,
+    /// 0..1 how far the sound circles the listener; one turn per `orbit_beats`.
+    pub orbit: f32,
+    pub orbit_beats: f32,
+    pub noise_level: f32,
+    pub noise_hz: f32,
+    pub deck: Deck,
+    /// Spin-back / tape stop: 0..1 through the move. Loop roll: loop length in beats.
+    pub deck_amount: f32,
+    /// Loop roll: the transition beat the current loop started on.
+    pub deck_mark: f32,
+}
+
+/// What the lane's deck plays: the live track, or a recording of what just
+/// played (looped, spun back, or slowing to a stop).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Deck {
+    #[default]
+    Live,
+    Loop,
+    SpinBack,
+    TapeStop,
 }
 
 impl Default for FxParams {
@@ -58,6 +92,21 @@ impl Default for FxParams {
             reverb_freeze: 0.0,
             pan: 0.0,
             width: 1.0,
+            vocal_center_cut: 0.0,
+            side_cut: 0.0,
+            gate_depth: 0.0,
+            gate_division: 4.0,
+            gate_duty: 0.5,
+            flanger_mix: 0.0,
+            flanger_rate_hz: 0.3,
+            crush: 0.0,
+            orbit: 0.0,
+            orbit_beats: 8.0,
+            noise_level: 0.0,
+            noise_hz: 1_000.0,
+            deck: Deck::Live,
+            deck_amount: 0.0,
+            deck_mark: 0.0,
         }
     }
 }
@@ -116,13 +165,28 @@ pub enum Style {
     ThunderDrop,
     FarAway,
     Dampen,
+    // --- styles built on the deck / gate / flanger / crush / orbit / noise ---
+    Backspin,
+    RewindWash,
+    TapeStop,
+    PowerDown,
+    LoopRoll,
+    StutterGate,
+    RiserBuild,
+    Downlifter,
+    PhaserGlide,
+    LofiMelt,
+    SpatialOrbit,
+    DopplerPass,
+    GateFade,
     /// Desktop/Android plain crossfade (Auto / Manual): equal-power ramps.
     PlainFade,
 }
 
 impl Style {
     /// Styles the planner and the settings picker know (not `PlainFade`).
-    pub const ALL: [Style; 14] = [
+    /// In Android's `CrossmixStyle` order (the planner breaks ties on it).
+    pub const ALL: [Style; 27] = [
         Style::SilkBlend,
         Style::BassSwap,
         Style::FilterSweep,
@@ -130,8 +194,21 @@ impl Style {
         Style::EchoOut,
         Style::DubThrow,
         Style::ReverbWash,
+        Style::Backspin,
+        Style::RewindWash,
+        Style::TapeStop,
+        Style::PowerDown,
+        Style::LoopRoll,
+        Style::StutterGate,
+        Style::RiserBuild,
+        Style::Downlifter,
+        Style::PhaserGlide,
+        Style::LofiMelt,
+        Style::SpatialOrbit,
+        Style::DopplerPass,
         Style::VocalHandoff,
         Style::DropCut,
+        Style::GateFade,
         Style::HarmonicGlide,
         Style::BreakdownBridge,
         Style::ThunderDrop,
@@ -155,6 +232,19 @@ impl Style {
             Style::ThunderDrop => "Thunder drop",
             Style::FarAway => "Fade to far",
             Style::Dampen => "Dampen",
+            Style::Backspin => "Backspin",
+            Style::RewindWash => "Rewind wash",
+            Style::TapeStop => "Tape stop",
+            Style::PowerDown => "Power down",
+            Style::LoopRoll => "Loop roll",
+            Style::StutterGate => "Stutter gate",
+            Style::RiserBuild => "Riser build",
+            Style::Downlifter => "Downlifter",
+            Style::PhaserGlide => "Phaser glide",
+            Style::LofiMelt => "Lo-fi melt",
+            Style::SpatialOrbit => "Spatial orbit",
+            Style::DopplerPass => "Doppler pass",
+            Style::GateFade => "Gate fade",
             Style::PlainFade => "Crossfade",
         }
     }
@@ -176,6 +266,19 @@ impl Style {
             Style::ThunderDrop => "ThunderDrop",
             Style::FarAway => "FarAway",
             Style::Dampen => "Dampen",
+            Style::Backspin => "Backspin",
+            Style::RewindWash => "RewindWash",
+            Style::TapeStop => "TapeStop",
+            Style::PowerDown => "PowerDown",
+            Style::LoopRoll => "LoopRoll",
+            Style::StutterGate => "StutterGate",
+            Style::RiserBuild => "RiserBuild",
+            Style::Downlifter => "Downlifter",
+            Style::PhaserGlide => "PhaserGlide",
+            Style::LofiMelt => "LofiMelt",
+            Style::SpatialOrbit => "SpatialOrbit",
+            Style::DopplerPass => "DopplerPass",
+            Style::GateFade => "GateFade",
             Style::PlainFade => "PlainFade",
         }
     }
@@ -184,16 +287,32 @@ impl Style {
         Style::ALL.into_iter().find(|s| s.id() == id)
     }
 
+    /// Plays from a recording of the outgoing song (spin-back, tape stop, loop roll).
+    pub fn uses_deck(self) -> bool {
+        matches!(self, Style::Backspin | Style::RewindWash | Style::TapeStop | Style::PowerDown | Style::LoopRoll)
+    }
+
     /// Overlaps on the beat.
     pub fn needs_beat_match(self) -> bool {
-        matches!(self, Style::BassSwap | Style::DropCut | Style::HarmonicGlide)
+        matches!(self, Style::BassSwap | Style::DropCut | Style::HarmonicGlide | Style::StutterGate | Style::GateFade)
     }
 
     /// Brings the next song in after the outgoing one is gone (a drop).
     pub fn enters_at_end(self) -> bool {
         matches!(
             self,
-            Style::HighPassLift | Style::EchoOut | Style::DubThrow | Style::VocalHandoff | Style::DropCut | Style::ThunderDrop
+            Style::HighPassLift
+                | Style::EchoOut
+                | Style::DubThrow
+                | Style::VocalHandoff
+                | Style::DropCut
+                | Style::ThunderDrop
+                | Style::Backspin
+                | Style::RewindWash
+                | Style::TapeStop
+                | Style::PowerDown
+                | Style::LoopRoll
+                | Style::RiserBuild
         )
     }
 
@@ -207,6 +326,11 @@ impl Style {
             Style::DubThrow => &[8],
             Style::ReverbWash | Style::BreakdownBridge => &[16, 24],
             Style::HarmonicGlide => &[16, 32],
+            Style::Backspin | Style::TapeStop => &[4, 8],
+            Style::RewindWash | Style::PowerDown => &[8],
+            Style::LoopRoll | Style::Downlifter | Style::DopplerPass => &[8, 16],
+            Style::StutterGate | Style::RiserBuild | Style::PhaserGlide | Style::SpatialOrbit | Style::GateFade => &[16, 32],
+            Style::LofiMelt => &[16, 24],
             Style::PlainFade => &[16],
         }
     }
@@ -214,11 +338,11 @@ impl Style {
     /// Beats the outgoing side keeps ringing after the hand-over.
     pub fn tail_beats(self) -> u32 {
         match self {
-            Style::EchoOut | Style::ThunderDrop => 12,
+            Style::EchoOut | Style::ThunderDrop | Style::RewindWash => 12,
             Style::DubThrow | Style::ReverbWash => 16,
-            Style::VocalHandoff | Style::FarAway => 8,
+            Style::VocalHandoff | Style::FarAway | Style::PowerDown | Style::Downlifter | Style::SpatialOrbit => 8,
             Style::Dampen => 6,
-            Style::BreakdownBridge => 4,
+            Style::BreakdownBridge | Style::RiserBuild => 4,
             _ => 0,
         }
     }
@@ -234,7 +358,8 @@ impl Style {
             | Style::HarmonicGlide
             | Style::FarAway
             | Style::Dampen => StyleUse::Everyday,
-            Style::HighPassLift | Style::ThunderDrop => StyleUse::Lift,
+            Style::HighPassLift | Style::ThunderDrop | Style::Backspin | Style::LoopRoll | Style::RiserBuild => StyleUse::Lift,
+            Style::TapeStop | Style::PowerDown | Style::Downlifter => StyleUse::Fall,
             _ => StyleUse::Flavour,
         }
     }
@@ -409,6 +534,174 @@ impl Style {
                     out.low_cut_hz = entry_high_pass(p, 500.0, 0.4);
                 }
             }
+            Style::Backspin => {
+                if outgoing {
+                    let spin = if variation % 2 == 0 { 2.0 } else { 1.5 };
+                    let t = ramp(beat, length - spin, length);
+                    if t > 0.0 {
+                        out.deck = Deck::SpinBack;
+                        out.deck_amount = t;
+                    }
+                    out.high_cut_hz = sweep(t, OPEN_HZ, 2_400.0);
+                    out.gain = cut_at(beat, length);
+                } else {
+                    out.gain = entry(beat, length, 0.12);
+                }
+            }
+            Style::RewindWash => {
+                if outgoing {
+                    let t = ramp(beat, length - 2.0, length);
+                    if t > 0.0 {
+                        out.deck = Deck::SpinBack;
+                        out.deck_amount = t;
+                    }
+                    out.reverb_send = 0.75 * ramp(beat, length - 3.0, length - 1.0) * cut_at(beat, length + 0.01).max(0.0);
+                    out.reverb_size = 0.92;
+                    out.gain = cut_at(beat, length);
+                } else {
+                    out.gain = entry(beat, length, 0.25);
+                    out.high_cut_hz = sweep(ramp(beat, length, length + 4.0), 700.0, OPEN_HZ);
+                }
+            }
+            Style::TapeStop => {
+                if outgoing {
+                    let stop = if variation % 2 == 0 { 2.0 } else { 3.0 };
+                    let t = ramp(beat, length - stop, length);
+                    if t > 0.0 {
+                        out.deck = Deck::TapeStop;
+                        out.deck_amount = t;
+                    }
+                    out.high_cut_hz = sweep(t, OPEN_HZ, 1_600.0);
+                    out.gain = cut_at(beat, length);
+                } else {
+                    out.gain = entry(beat, length, 0.12);
+                }
+            }
+            Style::PowerDown => {
+                if outgoing {
+                    let t = ramp(beat, length - 4.0, length);
+                    if t > 0.0 {
+                        out.deck = Deck::TapeStop;
+                        out.deck_amount = t;
+                    }
+                    out.high_cut_hz = sweep(t, OPEN_HZ, 900.0);
+                    out.reverb_send = 0.5 * t * cut_at(beat, length + 0.01).max(0.0);
+                    out.gain = cut_at(beat, length);
+                } else {
+                    out.gain = entry(beat, length, 2.0);
+                    out.low_cut_hz = sweep(ramp(beat, length, length + 4.0), 650.0, 0.0);
+                }
+            }
+            Style::LoopRoll => {
+                if outgoing {
+                    // a beat, then half, quarter and eighth beats: the roll speeds up into the drop
+                    let roll_start = length - 4.0;
+                    if beat >= roll_start {
+                        let step = ((beat - roll_start) as i32).clamp(0, 3);
+                        out.deck = Deck::Loop;
+                        out.deck_amount = 1.0 / (1 << step) as f32;
+                        out.deck_mark = roll_start + step as f32;
+                    }
+                    out.low_cut_hz = sweep(ramp(beat, roll_start - 4.0, length), 20.0, 1_300.0);
+                    out.gain = cut_at(beat, length);
+                } else {
+                    out.gain = entry(beat, length, 0.06);
+                }
+            }
+            Style::StutterGate => {
+                if outgoing {
+                    out.gate_division = if variation % 2 == 0 { 4.0 } else { 2.0 };
+                    out.gate_depth = 0.9 * smooth(ramp(p, 0.1, 0.8));
+                    out.gate_duty = 0.55 - 0.3 * p;
+                    out.echo_send = 0.18 * ramp(p, 0.5, 1.0);
+                    out.echo_beats = 0.25;
+                    out.gain = fade_out(ramp(p, 0.75, 1.0));
+                } else {
+                    out.gain = fade_in(ramp(p, 0.35, 0.85));
+                }
+            }
+            Style::RiserBuild => {
+                if outgoing {
+                    out.noise_level = 0.3 * ramp(p, 0.2, 1.0).powf(1.6) * cut_at(beat, length);
+                    out.noise_hz = sweep(ramp(p, 0.2, 1.0), 350.0, 9_000.0);
+                    out.low_cut_hz = sweep(ramp(p, 0.3, 1.0), 20.0, 850.0);
+                    out.reverb_send = 0.35 * ramp(p, 0.4, 1.0) * cut_at(beat, length + 0.01).max(0.0);
+                    out.gain = cut_at(beat, length);
+                } else {
+                    out.gain = entry(beat, length, 0.03);
+                    out.low_band = 1.0 + 0.18 * (1.0 - ramp(beat, length, length + 1.0));
+                }
+            }
+            Style::Downlifter => {
+                if outgoing {
+                    out.noise_level = 0.22 * (1.0 - ramp(p, 0.05, 0.6)) * ramp(p, 0.0, 0.05);
+                    out.noise_hz = sweep(ramp(p, 0.0, 0.6), 7_000.0, 280.0);
+                    out.high_cut_hz = sweep(ramp(p, 0.0, 0.8), OPEN_HZ, 600.0);
+                    out.reverb_send = 0.45 * ramp(p, 0.1, 0.7);
+                    out.gain = fade_out(ramp(p, 0.2, 1.0));
+                } else {
+                    out.gain = fade_in(ramp(p, 0.3, 1.0));
+                    out.high_cut_hz = sweep(ramp(p, 0.3, 1.0), 1_800.0, OPEN_HZ);
+                }
+            }
+            Style::PhaserGlide => {
+                if outgoing {
+                    out.flanger_mix = 0.65 * smooth(ramp(p, 0.0, 0.6));
+                    out.flanger_rate_hz = 0.2 + 0.3 * p;
+                    out.gain = fade_out(ramp(p, 0.2, 1.0));
+                } else {
+                    out.flanger_mix = 0.5 * (1.0 - ramp(p, 0.4, 1.0));
+                    out.flanger_rate_hz = 0.35;
+                    out.gain = fade_in(ramp(p, 0.0, 0.8));
+                }
+            }
+            Style::LofiMelt => {
+                if outgoing {
+                    out.crush = 0.85 * smooth(ramp(p, 0.0, 0.8));
+                    out.high_cut_hz = sweep(ramp(p, 0.0, 1.0), OPEN_HZ, 2_800.0);
+                    out.width = 1.0 - 0.6 * p;
+                    out.gain = fade_out(ramp(p, 0.25, 1.0));
+                } else {
+                    out.gain = fade_in(ramp(p, 0.1, 0.9));
+                    out.high_cut_hz = sweep(ramp(p, 0.1, 1.0), 2_800.0, OPEN_HZ);
+                    out.crush = 0.35 * (1.0 - ramp(p, 0.2, 0.7));
+                }
+            }
+            Style::SpatialOrbit => {
+                if outgoing {
+                    out.orbit = smooth(ramp(p, 0.0, 0.8));
+                    out.orbit_beats = if variation % 2 == 0 { 8.0 } else { 16.0 };
+                    out.width = 1.0 + 0.6 * p;
+                    out.reverb_send = 0.55 * ramp(p, 0.2, 1.0) * cut_at(beat, length + 0.01).max(0.0);
+                    out.gain = fade_out(ramp(p, 0.3, 1.0));
+                } else {
+                    // arrives from the other side and settles in the middle, narrow to wide
+                    out.pan = -0.75 * (1.0 - smooth(ramp(p, 0.2, 1.0)));
+                    out.width = 0.3 + 0.7 * ramp(p, 0.3, 1.0);
+                    out.gain = fade_in(ramp(p, 0.15, 0.9));
+                }
+            }
+            Style::DopplerPass => {
+                if outgoing {
+                    out.pan = 0.85 * smooth(p);
+                    out.high_cut_hz = sweep(ramp(p, 0.3, 1.0), OPEN_HZ, 1_500.0);
+                    out.gain = fade_out(ramp(p, 0.2, 1.0));
+                } else {
+                    out.pan = -0.85 * (1.0 - smooth(p));
+                    out.high_cut_hz = sweep(ramp(p, 0.0, 0.7), 1_500.0, OPEN_HZ);
+                    out.gain = fade_in(ramp(p, 0.0, 0.8));
+                }
+            }
+            Style::GateFade => {
+                if outgoing {
+                    out.gate_division = 2.0;
+                    out.gate_depth = smooth(ramp(p, 0.0, 0.4));
+                    out.gate_duty = 0.9 - 0.75 * p;
+                    out.gain = fade_out(ramp(p, 0.6, 1.0));
+                } else {
+                    out.gain = fade_in(ramp(p, 0.0, 0.6));
+                }
+            }
             Style::PlainFade => {
                 let (o, i) = crate::transition::equal_power(p);
                 out.gain = if outgoing { o } else { i };
@@ -428,10 +721,12 @@ impl Style {
             let feed = cut_at(beat, length + 1.0);
             out.echo_send *= feed;
             out.reverb_send *= feed;
+            out.noise_level *= feed;
         } else if beat < 0.0 {
             out.gain = 0.0;
             out.echo_send = 0.0;
             out.reverb_send = 0.0;
+            out.noise_level = 0.0;
         }
     }
 

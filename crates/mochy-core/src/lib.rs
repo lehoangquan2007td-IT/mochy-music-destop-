@@ -16,5 +16,7 @@ pub mod download_settings;
 // --- backups (Settings → Backup & restore) ---
 pub mod backup_settings;
 // --- end backups ---
+// Mix It (custom playlist transitions)
+pub mod mixit;
 
 pub use error::{CoreError, Result};

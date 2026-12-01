@@ -49,6 +49,8 @@ pub use spectrum::SpectrumAnalyzer;
 pub use transition::{
     CrossmixOptions, NextGain, NextTrack, SkipSilence, SongTuning, TransitionConfig, TransitionKind, TransportFade,
 };
+// Mix It: per-pair hand-over overrides
+pub use transition::HandoverOverride;
 
 /// Where the audio bytes come from.
 #[derive(Debug, Clone, PartialEq)]
@@ -153,6 +155,9 @@ pub enum Event {
     /// The engine moved on to the track preloaded with `token`
     /// (gapless or crossfaded); the previous track counts as finished.
     NextStarted { token: u64 },
+    /// Time-stretching couldn't keep up during a crossmix: the mix went on at
+    /// the songs' own speeds; plan later mixes with `stretches = false`.
+    StretchRefused,
 }
 
 /// Number of log-spaced bands in [`EngineHandle::spectrum`] (20 Hz – 20 kHz).
@@ -222,3 +227,6 @@ mod tests;
 
 #[cfg(test)]
 mod transition_tests;
+
+#[cfg(test)]
+mod mixit_tests;

@@ -35,6 +35,8 @@ mod song_tuning;
 pub use song_tuning::SongTuningRow;
 mod taste;
 pub use taste::{SkipRow, TastePlay};
+// Mix It (custom playlist transitions)
+mod mixit;
 
 #[derive(Debug, Error)]
 pub enum StorageError {

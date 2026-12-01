@@ -45,11 +45,15 @@ pub struct CrossmixOptions {
     pub stunts: bool,
     /// Every hand-over a real blend of both songs.
     pub always_mix: bool,
+    /// `false`: never play a song at another speed for a mix — only songs
+    /// already at one tempo lock (Android `CrossmixSettings.stretches`; the
+    /// "without tempo change" option, or the engine's automatic fallback).
+    pub stretches: bool,
 }
 
 impl Default for CrossmixOptions {
     fn default() -> Self {
-        Self { length_scale: 1.0, max_speed_up: 0.10, style: None, stunts: true, always_mix: true }
+        Self { length_scale: 1.0, max_speed_up: 0.10, style: None, stunts: true, always_mix: true, stretches: true }
     }
 }
 
@@ -156,6 +160,22 @@ pub struct NextTrack {
     pub tuning: Option<SongTuning>,
     /// `false` forces a plain gapless hand-over (same album, repeat one…).
     pub allow_mix: bool,
+    // --- Mix It ---
+    /// A custom transition the user crafted for this pair (overrides the
+    /// configured transition).
+    pub mix_it: Option<Box<mochy_core::mixit::PlaylistTransition>>,
+    /// Hand-over for this pair when it differs from the configured one (a
+    /// Mix It playlist's fallback for unconfigured pairs).
+    pub kind_override: Option<HandoverOverride>,
+}
+
+/// A per-pair replacement for the configured transition.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum HandoverOverride {
+    Gapless,
+    /// Equal-power crossfade of this many seconds.
+    Crossfade(f32),
+    Crossmix,
 }
 
 // ---------------------------------------------------------------------------

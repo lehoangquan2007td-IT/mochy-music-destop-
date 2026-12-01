@@ -33,11 +33,40 @@ pub struct Plan {
     pub in_start_beat: f32,
     /// 0..1 how far the two voices get bands of their own.
     pub yield_amount: f32,
+    // --- Mix It ---
+    /// Set when the plan plays a user's Mix It transition (its curves and
+    /// effects replace the style's).
+    pub mix_it: Option<super::mixit::MixItSpec>,
+    /// Fractional window length (Mix It keeps exact millisecond lengths).
+    pub exact_length_beats: Option<f32>,
+    /// Fractional swap beat (Mix It).
+    pub exact_swap_beat: Option<f32>,
 }
 
 impl Plan {
+    /// Window length in beats the renderer uses.
+    pub fn effective_length(&self) -> f32 {
+        self.exact_length_beats.unwrap_or(self.length_beats as f32)
+    }
+    /// Swap beat the renderer uses.
+    pub fn effective_swap(&self) -> f32 {
+        self.exact_swap_beat.unwrap_or(self.swap_beat as f32)
+    }
+    /// Beats of ringing tail after the hand-over.
+    pub fn effective_tail(&self) -> u32 {
+        self.mix_it.map_or_else(|| self.style.tail_beats(), |m| m.tail_beats())
+    }
+    /// Name for logs and status.
+    pub fn display_label(&self) -> &'static str {
+        if self.mix_it.is_some() { "Mix It" } else { self.style.label() }
+    }
+    /// The run-up before beat 0 cut to at most `beats` (`withMaxPreRollBeats`).
+    pub fn with_max_pre_roll_beats(self, beats: f32) -> Plan {
+        let clamped = self.in_start_beat.max(-beats.max(0.0));
+        Plan { in_start_beat: clamped, ..self }
+    }
     pub fn in_media_at(&self, beat: f32) -> f64 {
-        self.in_cue_ms as f64 + (beat as f64 - self.swap_beat as f64) * self.in_media_per_beat
+        self.in_cue_ms as f64 + (beat as f64 - self.effective_swap() as f64) * self.in_media_per_beat
     }
     pub fn in_start_ms(&self) -> i64 {
         (self.in_media_at(self.in_start_beat) as i64).max(0)
@@ -47,7 +76,9 @@ impl Plan {
     }
     /// Last beat any outgoing sound (tails included) is rendered on.
     pub fn end_beat(&self) -> f32 {
-        (self.length_beats + self.style.tail_beats()) as f32 + 1.0
+        let tail_end = self.effective_length() + self.effective_tail() as f32 + 1.0;
+        // a Mix It incoming effect settles back to the dry song by length + 4
+        if self.mix_it.is_some() { tail_end.max(self.effective_length() + 4.5) } else { tail_end }
     }
 
     /// A plain equal-power crossfade of `secs` starting at `duration − secs`
@@ -73,6 +104,9 @@ impl Plan {
             beat_matched: false,
             in_start_beat: 0.0,
             yield_amount: 0.0,
+            mix_it: None,
+            exact_length_beats: None,
+            exact_swap_beat: None,
         })
     }
 }
@@ -170,7 +204,8 @@ pub fn plan_from(outgoing: TrackInput, incoming: TrackInput, settings: &Crossmix
     let Some(out) = out.filter(|o| o.is_beat_reliable()) else { return no_plan() };
     let Some(out_grid) = out.local_grid((natural_end - 12_000).max(0)) else { return no_plan() };
 
-    let max_speed_up = settings.max_speed_up;
+    // a listener / machine that won't change a song's speed: only songs already at one tempo lock
+    let max_speed_up = if settings.stretches { settings.max_speed_up } else { super::mixit::NO_STRETCH_SPEED_UP };
     let tempo = tempo_factor(out, inc, max_speed_up);
     let key_distance = harmony::camelot_distance(out.key.as_deref(), inc.and_then(|i| i.key.as_deref()))
         .filter(|_| out.key_confidence > 0.3 && inc.map_or(0.0, |i| i.key_confidence) > 0.3);
@@ -246,6 +281,9 @@ pub fn plan_from(outgoing: TrackInput, incoming: TrackInput, settings: &Crossmix
                     beat_matched: m.is_some(),
                     in_start_beat: heard_from - pre_roll,
                     yield_amount: 0.0,
+                    mix_it: None,
+                    exact_length_beats: None,
+                    exact_swap_beat: None,
                 };
                 let length_fit = length_fit(style, length, out, inc, key_clash);
                 let mut chosen = plan;
@@ -434,6 +472,13 @@ fn style_fit(
         Style::Dampen => 0.05 + vocal_pair * 1.4 + dance * 0.1,
         Style::HighPassLift => 0.3 + delta * 1.4 + dance * 0.3,
         Style::ThunderDrop => 0.1 + delta * 1.3 + out.vibe.bass_weight * 0.4,
+        Style::Backspin => 0.2 + out.vibe.energy * 0.5 + delta * 0.6,
+        Style::LoopRoll => 0.2 + dance * 0.9 + delta * 0.6,
+        Style::RiserBuild => 0.1 + delta * 1.6 + dance * 0.4,
+        Style::TapeStop => 0.2 - delta * 0.6 + out.vibe.energy * 0.3,
+        Style::PowerDown => 0.15 - delta * 0.9 + if out.vibe.minor { 0.2 } else { 0.0 },
+        Style::Downlifter => 0.15 - delta * 1.3,
+        // flavour styles are never picked by the planner
         _ => -10.0,
     };
     if overlaps && clash && style != Style::FilterSweep {
@@ -446,7 +491,15 @@ fn style_fit(
         Style::BassSwap | Style::HarmonicGlide => continuous * 1.6,
         Style::SilkBlend => continuous,
         Style::FilterSweep => continuous * 0.5,
-        Style::DropCut | Style::ThunderDrop | Style::HighPassLift => -continuous * 1.3,
+        Style::DropCut
+        | Style::ThunderDrop
+        | Style::HighPassLift
+        | Style::Backspin
+        | Style::TapeStop
+        | Style::PowerDown
+        | Style::LoopRoll
+        | Style::RiserBuild
+        | Style::Downlifter => -continuous * 1.3,
         _ => -continuous * 0.4,
     };
     score
@@ -619,6 +672,9 @@ fn smooth_fade(_outgoing: &TrackInput, incoming: &TrackInput, natural_end: i64, 
         beat_matched: false,
         in_start_beat: 0.0,
         yield_amount: 0.0,
+        mix_it: None,
+        exact_length_beats: None,
+        exact_swap_beat: None,
     }
 }
 
@@ -647,6 +703,9 @@ fn forced_blend(_outgoing: &TrackInput, incoming: &TrackInput, natural_end: i64,
         beat_matched: false,
         in_start_beat: 0.0,
         yield_amount: 0.0,
+        mix_it: None,
+        exact_length_beats: None,
+        exact_swap_beat: None,
     }
 }
 

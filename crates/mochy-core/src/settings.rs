@@ -558,6 +558,11 @@ pub struct TransitionSettings {
     pub sleep_fade_secs: f32,
     /// Last minutes picked in the sleep timer.
     pub sleep_last_minutes: u32,
+    // --- Mix It / crossmix without tempo change ---
+    /// Crossmix never changes a song's speed: only songs already at one
+    /// tempo lock (Android `CrossmixSettings.stretches = false`).
+    #[serde(default)]
+    pub crossmix_no_tempo_change: bool,
 }
 
 impl Default for TransitionSettings {
@@ -574,6 +579,7 @@ impl Default for TransitionSettings {
             skip_silence_instant: false,
             sleep_fade_secs: 10.0,
             sleep_last_minutes: 30,
+            crossmix_no_tempo_change: false,
         }
     }
 }

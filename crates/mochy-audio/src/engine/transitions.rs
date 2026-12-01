@@ -15,7 +15,7 @@ use crate::decoder::{DecCmd, DecodeSession, SourceInfo, TrackShared};
 use crate::dsp::chain::ParamMsg;
 use crate::dsp::{replay_gain_factor, volume_curve_gain};
 use crate::mix::{MixOrder, NextLane};
-use crate::transition::{NextGain, NextTrack, SongTuning, TransitionConfig, TransitionKind};
+use crate::transition::{HandoverOverride, NextGain, NextTrack, SongTuning, TransitionConfig, TransitionKind};
 use crate::{Event, TrackInfo, TrackSource};
 
 /// A little over the callback's own de-click, so the fade is fully heard.
@@ -48,6 +48,40 @@ pub(crate) struct NextSlot {
     cancel: Arc<AtomicBool>,
     order_sent: bool,
     gain_at: Option<u64>,
+    // --- Mix It ---
+    mix_it: Option<Box<mochy_core::mixit::PlaylistTransition>>,
+    kind_override: Option<HandoverOverride>,
+}
+
+impl NextSlot {
+    /// The hand-over this pair gets: its override, else the configured one.
+    fn kind(&self, config: &TransitionConfig) -> (TransitionKind, f32) {
+        match self.kind_override {
+            Some(HandoverOverride::Gapless) => (TransitionKind::Gapless, 0.0),
+            Some(HandoverOverride::Crossfade(s)) => (TransitionKind::Crossfade, s),
+            Some(HandoverOverride::Crossmix) => (TransitionKind::Crossmix, config.crossfade_secs),
+            None => (config.kind, config.crossfade_secs),
+        }
+    }
+}
+
+/// Analysis spans a Mix It transition needs: the outgoing song around its
+/// window, the incoming one around its entry (remote songs only fetch the
+/// part that's needed when it's near an end).
+fn mix_it_spans(t: &mochy_core::mixit::PlaylistTransition, cur: Option<&TrackSource>, cur_dur: Option<f64>, next: &TrackSource) -> (Span, Span) {
+    let out = match cur {
+        Some(TrackSource::Remote { .. }) if cur_dur.is_some_and(|d| (t.out_start_ms as f64) / 1000.0 >= d - REMOTE_TAIL_SECS + 5.0) => {
+            Span::Tail(REMOTE_TAIL_SECS)
+        }
+        _ => Span::Whole,
+    };
+    let reach = (t.in_start_ms + t.duration_ms) as f64 / 1000.0 + 10.0;
+    let inc = match next {
+        TrackSource::Local { .. } if reach <= LOCAL_HEAD_SECS => Span::Head(LOCAL_HEAD_SECS),
+        TrackSource::Remote { .. } if reach <= REMOTE_HEAD_SECS => Span::Head(REMOTE_HEAD_SECS),
+        _ => Span::Whole,
+    };
+    (out, inc)
 }
 
 /// Stable id for analysis caching: the video id, else the path / URL.
@@ -342,7 +376,8 @@ impl Engine {
                 n.order_sent = false;
                 clear = true;
             }
-            if config.kind == TransitionKind::Crossmix
+            if n.kind(&config).0 == TransitionKind::Crossmix
+                && n.mix_it.is_none()
                 && n.allow_mix
                 && let Some(id) = n.id.clone()
             {
@@ -400,12 +435,25 @@ impl Engine {
                 return;
             }
         }
-        if self.transition.kind == TransitionKind::Crossmix
-            && next.allow_mix
+        let wants_crossmix = match next.kind_override {
+            Some(k) => k == HandoverOverride::Crossmix,
+            None => self.transition.kind == TransitionKind::Crossmix,
+        };
+        if next.allow_mix
             && let Some(id) = id.clone()
         {
-            let span = head_span(&next.source);
-            self.analyses.request(id, next.source.clone(), span, next.info.duration_secs, self.analysis_cancel.clone());
+            if let Some(t) = next.mix_it.as_deref() {
+                // Mix It: both songs around the user's window, whatever the transition setting
+                let (out_span, in_span) = mix_it_spans(t, self.cur_source.as_ref(), self.duration(), &next.source);
+                self.analyses.request(id, next.source.clone(), in_span, next.info.duration_secs, self.analysis_cancel.clone());
+                if let (Some(cid), Some(csrc)) = (self.cur_id.clone(), self.cur_source.clone()) {
+                    let dur = self.duration();
+                    self.analyses.request(cid, csrc, out_span, dur, self.analysis_cancel.clone());
+                }
+            } else if wants_crossmix {
+                let span = head_span(&next.source);
+                self.analyses.request(id, next.source.clone(), span, next.info.duration_secs, self.analysis_cancel.clone());
+            }
         }
         self.next = Some(NextSlot {
             token: next.token,
@@ -419,6 +467,8 @@ impl Engine {
             cancel,
             order_sent: false,
             gain_at: None,
+            mix_it: next.mix_it,
+            kind_override: next.kind_override,
         });
     }
 
@@ -504,7 +554,12 @@ impl Engine {
     }
 
     fn request_current_analysis(&mut self) {
-        if self.analysis_requested || self.transition.kind != TransitionKind::Crossmix {
+        let crossmix = match self.next.as_ref() {
+            Some(n) if n.mix_it.is_none() => n.kind(&self.transition).0 == TransitionKind::Crossmix,
+            Some(_) => false,
+            None => self.transition.kind == TransitionKind::Crossmix,
+        };
+        if self.analysis_requested || !crossmix {
             return;
         }
         let (Some(id), Some(src)) = (self.cur_id.clone(), self.cur_source.clone()) else { return };
@@ -549,9 +604,35 @@ impl Engine {
         }
         let Some(dur) = self.duration() else { return };
         let dur_ms = (dur * 1000.0) as i64;
-        let plan: Option<Plan> = match self.transition.kind {
+        let (kind, crossfade_secs) = n.kind(&self.transition);
+        let plan: Option<Plan> = if let Some(t) = n.mix_it.as_deref() {
+            // Mix It: the user's transition, planned once both songs are analysed or its cue is near
+            let pos_ms = (self.position() * 1000.0) as i64;
+            let (out_span, in_span) = mix_it_spans(t, self.cur_source.as_ref(), self.duration(), &n.source);
+            let out_a = self.cur_id.as_deref().and_then(|id| self.analyses.get(id, out_span));
+            let in_a = n.id.as_deref().and_then(|id| self.analyses.get(id, in_span));
+            let out_waiting = out_a.is_none() && self.cur_id.as_deref().is_some_and(|id| self.analyses.pending(id, out_span));
+            let in_waiting = in_a.is_none() && n.id.as_deref().is_some_and(|id| self.analyses.pending(id, in_span));
+            let speed = self.track.as_ref().map_or(1.0, |_| self.rate().tempo as f32);
+            let budget = crate::crossmix::mixit::custom_analysis_budget_ms(t.out_start_ms, pos_ms, speed);
+            if (out_waiting || in_waiting) && budget > 0 {
+                return;
+            }
+            if dur_ms < crate::crossmix::mixit::limits::MIN_TRACK_MS {
+                None
+            } else {
+                let in_dur = n
+                    .info
+                    .duration_secs
+                    .or_else(|| n.shared.info.lock().ok().and_then(|i| i.as_ref().and_then(|i| i.duration_secs)))
+                    .map_or(0, |d| (d * 1000.0) as i64);
+                let p = crate::crossmix::mixit::build_plan(t, dur_ms, in_dur, out_a.as_deref(), in_a.as_deref(), self.transition.crossmix.stretches);
+                Some(crate::crossmix::mixit::fit_custom_pre_roll(p, pos_ms, None))
+            }
+        } else {
+            match kind {
             TransitionKind::Gapless => None,
-            TransitionKind::Crossfade => Plan::plain(dur_ms, self.transition.crossfade_secs.clamp(1.0, 30.0)),
+            TransitionKind::Crossfade => Plan::plain(dur_ms, crossfade_secs.clamp(1.0, 30.0)),
             TransitionKind::Crossmix => {
                 let pos_ms = (self.position() * 1000.0) as i64;
                 let cur_span = match &self.cur_source {
@@ -583,6 +664,7 @@ impl Engine {
                     ))
                 }
             }
+            }
         };
         let token = n.token;
         if let Some(slot) = &mut self.next {
@@ -592,7 +674,7 @@ impl Engine {
             if cfg!(debug_assertions) {
                 eprintln!(
                     "crossmix: plan {} {} beats from {} ms (beat {:.1} ms), swap {}, lands {} ms, in-speed {:.4}, out-speed {:.4}",
-                    plan.style.label(),
+                    plan.display_label(),
                     plan.length_beats,
                     plan.out_start_ms,
                     plan.out_beat_ms,

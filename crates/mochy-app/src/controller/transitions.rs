@@ -8,6 +8,7 @@
 //! - per-song speed / pitch, remembered in the DB and re-applied.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -27,6 +28,20 @@ struct Preloaded {
     generation: u64,
     format: Option<String>,
     gain_db: Option<f32>,
+    /// Mix It store revision it was handed over with (a change re-preloads).
+    mixit_rev: u64,
+}
+
+// --- Mix It / crossmix without tempo change ---
+/// Time-stretching couldn't keep up on this machine (`Event::StretchRefused`):
+/// crossmix plans without tempo changes for the rest of the session.
+static STRETCH_REFUSED: AtomicBool = AtomicBool::new(false);
+/// The last transition config sent from the settings (re-sent on a refusal).
+static LAST_CONFIG: Mutex<Option<TransitionConfig>> = Mutex::new(None);
+
+/// Crossmix fell back to mixing without tempo changes this session.
+pub fn stretch_refused() -> bool {
+    STRETCH_REFUSED.load(Ordering::Relaxed)
 }
 
 /// Sleep timer (`SleepTimer.kt`): N minutes (ends with a fade-out) or the
@@ -108,6 +123,11 @@ pub struct TransitionState {
     pub sleep: SleepTimer,
     /// Song id → its own speed / pitch.
     tunings: Arc<Mutex<HashMap<String, SongTuning>>>,
+    // --- Mix It ---
+    /// The local playlist the queue was started from, with the Mix It store.
+    mixit: Option<(String, crate::mixit::MixItStore)>,
+    /// Seek here once this queue entry has started (editor "preview").
+    preview_seek: Option<(u64, f64)>,
 }
 
 /// What the player bar's sleep / speed controls show.
@@ -140,6 +160,7 @@ pub fn transition_config(s: &AppSettings) -> TransitionConfig {
             style: t.crossmix_style.as_deref().and_then(mochy_audio::crossmix::Style::from_id),
             stunts: t.crossmix_stunts,
             always_mix: t.crossmix_always_mix,
+            stretches: !t.crossmix_no_tempo_change && !stretch_refused(),
         },
     }
 }
@@ -147,7 +168,11 @@ pub fn transition_config(s: &AppSettings) -> TransitionConfig {
 /// Push transitions / fades / skip silence to the engine (startup + change).
 pub fn apply_transition_settings(engine: &EngineHandle, s: &AppSettings) {
     let t = &s.transitions;
-    engine.send(Command::SetTransition { config: transition_config(s) });
+    let config = transition_config(s);
+    if let Ok(mut last) = LAST_CONFIG.lock() {
+        *last = Some(config);
+    }
+    engine.send(Command::SetTransition { config });
     engine.send(Command::SetTransportFade { fade: TransportFade { enabled: t.transport_fade, secs: t.transport_fade_secs } });
     engine.send(Command::SetSkipSilence { skip: SkipSilence { enabled: s.playback.skip_silence, instant: t.skip_silence_instant } });
 }
@@ -192,8 +217,9 @@ impl PlayerController {
             return;
         }
         let want = self.queue.peek_next(true).and_then(|i| self.queue.entries().get(i)).map(|e| (e.uid, e.song.clone()));
+        let mixit_rev = self.tx.mixit.as_ref().map_or(0, |(_, s)| s.rev());
         match (&self.tx.preloaded, &want) {
-            (Some(p), Some((uid, _))) if p.uid == *uid && p.generation == self.generation => return,
+            (Some(p), Some((uid, _))) if p.uid == *uid && p.generation == self.generation && p.mixit_rev == mixit_rev => return,
             (Some(p), _) => {
                 if p.generation == self.generation {
                     self.send(Command::ClearNext);
@@ -230,11 +256,73 @@ impl PlayerController {
         let repeat_one = self.queue.repeat == RepeatMode::One && Some(uid) == self.loaded_uid;
         let album_gapless = self.cfg.transitions.gapless_albums && current.as_ref().is_some_and(|c| same_album(c, &song));
         let tuning = self.tuning_for(&song);
-        tracing::debug!(title = %song.title, repeat_one, album_gapless, "preloading next track");
+        // Mix It: the pair's own transition, or the playlist's fallback for an unconfigured pair
+        let (mix_it, kind_override) = match (&self.tx.mixit, &current) {
+            (Some((pid, store)), Some(cur)) => store.handover(pid, &cur.id, &song.id),
+            _ => (None, None),
+        };
+        // a transition the user made wins over keeping an album gapless (Android does the same)
+        let allow_mix = !repeat_one && (mix_it.is_some() || !album_gapless);
+        tracing::debug!(title = %song.title, repeat_one, album_gapless, mix_it = mix_it.is_some(), "preloading next track");
         self.send(Command::PreloadNext {
-            next: Box::new(NextTrack { source, info, token: uid, gain, tuning, allow_mix: !repeat_one && !album_gapless }),
+            next: Box::new(NextTrack { source, info, token: uid, gain, tuning, allow_mix, mix_it: mix_it.map(Box::new), kind_override }),
         });
-        self.tx.preloaded = Some(Preloaded { uid, generation: self.generation, format, gain_db: gain.gain_db });
+        self.tx.preloaded = Some(Preloaded { uid, generation: self.generation, format, gain_db: gain.gain_db, mixit_rev });
+    }
+
+    // ---------------------------------------------------------------------
+    // Mix It
+    // ---------------------------------------------------------------------
+
+    /// The queue now plays local playlist `playlist_id` (Mix It applies to
+    /// its pairs while it's switched on), or something else (`None`).
+    pub fn set_mixit_playlist(&mut self, active: Option<(String, crate::mixit::MixItStore)>) {
+        if let Some((id, store)) = &active {
+            store.ensure_loaded(id);
+        }
+        self.tx.mixit = active;
+        self.tx.preview_seek = None;
+    }
+
+    /// The local playlist Mix It is following, if any.
+    #[allow(dead_code)]
+    pub fn mixit_playlist(&self) -> Option<&str> {
+        self.tx.mixit.as_ref().map(|(id, _)| id.as_str())
+    }
+
+    /// Editor preview: once the current entry has started, jump to `secs`.
+    pub fn seek_when_started(&mut self, secs: f64) {
+        self.tx.preview_seek = self.queue.current().map(|e| (e.uid, secs.max(0.0)));
+    }
+
+    /// Stretching couldn't keep up: re-plan without tempo changes from now on.
+    pub(super) fn on_stretch_refused(&mut self) {
+        if STRETCH_REFUSED.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        tracing::warn!("crossmix: time-stretching can't keep up here; mixing without tempo changes from now on");
+        let last = LAST_CONFIG.lock().ok().and_then(|l| *l);
+        if let Some(mut config) = last {
+            config.crossmix.stretches = false;
+            self.send(Command::SetTransition { config });
+        }
+        if let Some(svc) = &self.svc {
+            svc.bus.toast(crate::ui::i18n::tr("Crossmix now mixes without tempo changes on this PC"));
+        }
+    }
+
+    fn tick_preview_seek(&mut self) {
+        let Some((uid, secs)) = self.tx.preview_seek else { return };
+        if self.loaded_uid != Some(uid) {
+            if self.queue.current().is_none_or(|e| e.uid != uid) {
+                self.tx.preview_seek = None;
+            }
+            return;
+        }
+        if !self.awaiting_engine && self.state == PlayState::Playing {
+            self.tx.preview_seek = None;
+            self.seek(secs);
+        }
     }
 
     /// A next track was handed to the engine.
@@ -331,6 +419,7 @@ impl PlayerController {
         if self.tx.sleep.take_due(Instant::now()) {
             self.sleep_fire();
         }
+        self.tick_preview_seek();
     }
 
     // ---------------------------------------------------------------------
@@ -427,7 +516,7 @@ mod tests {
     }
 
     fn fake_preload(c: &mut PlayerController, uid: u64) {
-        c.tx.preloaded = Some(Preloaded { uid, generation: c.generation, format: None, gain_db: None });
+        c.tx.preloaded = Some(Preloaded { uid, generation: c.generation, format: None, gain_db: None, mixit_rev: 0 });
     }
 
     #[test]
@@ -547,5 +636,25 @@ mod tests {
         let c = transition_config(&s);
         assert_eq!(c.kind, TransitionKind::Crossmix);
         assert_eq!(c.crossmix.style, Some(mochy_audio::crossmix::Style::BassSwap));
+        assert!(c.crossmix.stretches);
+        s.transitions.crossmix_no_tempo_change = true;
+        assert!(!transition_config(&s).crossmix.stretches);
+    }
+
+    #[test]
+    fn mixit_playlist_follows_and_preview_seek_waits_for_the_song() {
+        let mut c = PlayerController::new(None, None, CtlCfg::default());
+        let store = crate::mixit::MixItStore::new(None);
+        c.play_songs(songs(3), 1, false);
+        c.set_mixit_playlist(Some(("LP".into(), store.clone())));
+        assert_eq!(c.mixit_playlist(), Some("LP"));
+        c.seek_when_started(42.0);
+        assert!(c.tx.preview_seek.is_some());
+        loaded(&mut c);
+        c.tick_transitions();
+        assert!(c.tx.preview_seek.is_none());
+        assert_eq!(c.pos, 42.0);
+        c.set_mixit_playlist(None);
+        assert_eq!(c.mixit_playlist(), None);
     }
 }
