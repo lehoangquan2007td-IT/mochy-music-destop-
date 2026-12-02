@@ -23,7 +23,6 @@
 
 | Bản phát hành | Ngày | Nội dung | Gói tải về |
 |---|---|---|---|
-| **v1.0.0** (chưa phát hành) | 01/12/2026 | Lyrics nổi trên màn hình (widget): 3 bố cục (thanh, khung ngang, khung dọc kiểu điện thoại / máy nghe nhạc), 9 phong cách (iOS, Glassmorphism, Tối giản, macOS, Neo Brutalism, Retro Y2K, Spotify, Tạp chí Nhật, Chỉ chữ), ảnh bìa / đĩa than quay / ảnh nền, đổi kích thước, khoá bằng ổ khoá ở góc; luồng dự phòng phát nhạc khi YouTube chặn client chính (giải mã chữ ký, PoToken qua WebView2) | — chưa có file tải |
 | v0.1.9 (chưa phát hành) | 01/12/2026 | Đồng bộ tính năng Android 8.5.2: Audio Lab Mixer (bus, send, 13 hiệu ứng, reverb Space/Progenitor, loudness EBU R128), 3D Sims (HRTF), 8D Audio, Liveprog (script EEL2), Mix It (tự chỉnh đoạn chuyển bài) + 13 kiểu crossmix mới, ListenBrainz, sao lưu/khôi phục (zip, WebDAV), font tuỳ chỉnh, tìm kiếm trong Cài đặt, zoom ảnh bìa, share card, Autoplay, Stats chỉ đếm bài thật sự nghe; tự động cập nhật từ GitHub với thông báo kiểu iOS | — chưa có file tải |
 | **v0.1.8** (bản tải được) | 23/11/2026 | Gu của bạn kiểu Spotify (trang Gu của bạn, kệ "Dành cho bạn": Mix hằng ngày + Khám phá), radio sắp theo gu và lọc bản trùng, bấm bài khi tìm kiếm sẽ phát kèm radio, nút tài khoản ở góc (đăng nhập/đăng xuất nhanh), sửa thống kê ghi nhầm bài khi chuyển bài | [zip](https://github.com/lehoangquan2007td-IT/mochy-music-destop-/releases/download/v0.1.8/mochy-music-desktop-v0.1.8-windows-x64.zip) |
 | v0.1.7 | 19/11/2026 | Đăng nhập YouTube (home cá nhân, Mixes, đồng bộ thư viện một chiều), chuyển style player trong Now Playing, cover playlist tự chọn, frame pacing + giảm RAM | [zip](https://github.com/lehoangquan2007td-IT/mochy-music-destop-/releases/download/v0.1.7/mochy-music-desktop-v0.1.7-windows-x64.zip) |
@@ -35,7 +34,7 @@
 | v0.1.1 | 16/11/2026 | Fix lyric chạy trước nhạc (chưa bump version) | [zip](https://github.com/lehoangquan2007td-IT/mochy-music-destop-/releases/download/v0.1.1/mochy-music-desktop-v0.1.1-windows-x64.zip) |
 | v0.1.0 | 16/11/2026 | Bản đầu (đã gồm fix đề xuất tìm kiếm) | [zip](https://github.com/lehoangquan2007td-IT/mochy-music-destop-/releases/download/v0.1.0/mochy-music-desktop-v0.1.0-windows-x64.zip) |
 
-> ⚠️ **v1.0.0** và **v0.1.9** đã có mã nguồn trong repo (commit), nhưng **chưa phát hành file tải**. Bản tải chính thức hiện tại là **v0.1.8** — dùng nút ⬇️ ở trên.
+> ⚠️ **v0.1.9** đã có mã nguồn trong repo (commit), nhưng **chưa phát hành file tải**. Bản tải chính thức hiện tại là **v0.1.8** — dùng nút ⬇️ ở trên.
 >
 > 💡 Link **[releases/latest](https://github.com/lehoangquan2007td-IT/mochy-music-destop-/releases/latest)** luôn trỏ về bản mới nhất — ghi bookmark để cập nhật khi có phiên bản sau.
 >
