@@ -735,6 +735,9 @@ pub struct Misc {
     /// Closing the window keeps the app (and music) running in the
     /// notification area; reopen it from the tray icon.
     pub run_in_background: bool,
+    /// The ID card intro was shown once (after updating / first run, the app
+    /// opens the Mochy page with "Edit profile" up to set a name and picture).
+    pub profile_intro_done: bool,
 }
 
 impl Default for Misc {
@@ -746,6 +749,7 @@ impl Default for Misc {
             window_height: 0.0,
             window_maximized: false,
             run_in_background: false,
+            profile_intro_done: false,
         }
     }
 }

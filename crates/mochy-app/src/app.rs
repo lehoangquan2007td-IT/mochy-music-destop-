@@ -1915,6 +1915,19 @@ impl eframe::App for MochyApp {
             self.nav.go(Route::Settings);
             crate::ui::settings_search::set_query(&ctx, q);
         }
+        // Once (after updating, or after the first-run setup): open the ID card's
+        // page with "Edit profile" up, to pick a name and a picture.
+        if !self.settings.misc.profile_intro_done
+            // (screenshot runs skip it; `MOCHY_SHOTS_INTRO=1` shows it, debug builds)
+            && (self.shots.is_none() || cfg!(debug_assertions) && std::env::var_os("MOCHY_SHOTS_INTRO").is_some())
+            && !crate::ui::onboarding::is_open(&self.settings)
+            && !self.profile.blocking()
+        {
+            self.settings.misc.profile_intro_done = true;
+            if self.profile.start_intro() {
+                self.nav.go(Route::Mochy);
+            }
+        }
         // Song editing (songedit): edit window, then refresh what an edit touched.
         crate::songedit::ui::show(&ctx, &self.svc, &mut self.images);
         let edited = crate::songedit::take_changed();
@@ -2087,6 +2100,8 @@ impl MochyApp {
             ("devs", Route::Mochy, 3.0),
             ("whos_listening", Route::Mochy, 4.0),
             ("whos_unlock", Route::Mochy, 4.0),
+            // the one-time ID card intro (needs `MOCHY_SHOTS_INTRO=1` and a fresh data dir)
+            ("intro", Route::Mochy, 4.0),
         ];
         ctx.request_repaint_after(Duration::from_millis(100));
         // `MOCHY_SHOTS_ONLY=now_playing,settings`: just those shots.

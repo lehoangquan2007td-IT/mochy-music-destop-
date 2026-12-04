@@ -558,6 +558,18 @@ impl ProfileUi {
         mochy_page::back(self, &clock)
     }
 
+    /// The one-time intro: "Edit profile" opens on the ID card's page with the
+    /// cursor in the name. `false` (nothing shown) when the open profile
+    /// already has a name and a picture.
+    pub fn start_intro(&mut self) -> bool {
+        let me = self.active();
+        if !me.name.trim().is_empty() && me.avatar.is_some() {
+            return false;
+        }
+        sheets::open_edit_focus(self, &me.id, sheets::EditFocus::Name);
+        true
+    }
+
     /// "Who's listening?" is up (the app behind it must not react).
     pub fn blocking(&self) -> bool {
         self.who.is_some()
