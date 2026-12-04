@@ -1853,6 +1853,9 @@ static VI: LazyLock<HashMap<&'static str, &'static str>> = LazyLock::new(|| {
         ("Source code and every contributor:", "Mã nguồn và tất cả người đóng góp:"),
         // ---- profiles: the profile page --------------------------------------
         ("Edit profile", "Sửa hồ sơ"),
+        ("This is how your ID card shows you.", "Thẻ ID của bạn sẽ hiện như thế này."),
+        ("Click the picture to change it", "Bấm vào ảnh để đổi"),
+        ("Choosing a picture…", "Đang chọn ảnh…"),
         ("Total listens", "Tổng lượt nghe"),
         ("ALL TIME", "MỌI LÚC"),
         ("THIS MONTH", "THÁNG NÀY"),

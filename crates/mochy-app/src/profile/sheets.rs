@@ -44,6 +44,9 @@ enum Kind {
     Profiles { busy: Option<String> },
     Edit(Edit),
     Passcode(PassFlow),
+    // Passcodes can't be set any more; these stay so a profile locked by an
+    // earlier build can still be unlocked, and its passcode removed.
+    #[allow(dead_code)]
     Backup(Backup),
     Unlock(Unlock),
     Delete(Delete),
@@ -188,28 +191,31 @@ pub(super) fn show(p: &mut ProfileUi, ctx: &egui::Context, cx: &mut Ctx, m: &Clo
         let s = pres[i];
         let above: f32 = pres[i + 1..].iter().sum::<f32>().min(1.0);
         let e = &mut stack[i];
-        let w = (screen.width() - 32.0).min(560.0);
-        let h = e.height.min(screen.height() * 0.92);
-        let rest = Rect::from_min_size(pos2(screen.center().x - w / 2.0, screen.bottom() - h), vec2(w, h));
+        let w = (screen.width() - 32.0).min(if matches!(e.kind, Kind::Edit(_)) { 460.0 } else { 540.0 });
+        let h = e.height.min(screen.height() * 0.9);
+        // A dialog in the middle of the window (desktop), not a phone sheet from the bottom.
+        let rest = Rect::from_center_size(screen.center(), vec2(w, h));
         let area_id = Id::unique(("profile_sheet", e.id));
         let layer = LayerId::new(Order::Foreground, area_id);
-        // slide up from below; recede (smaller, a little up) under the next one
-        let k = 1.0 - 0.06 * above;
-        let slide = (1.0 - s) * (h + 24.0) - 14.0 * above;
-        let pivot = rest.center_top();
-        ctx.set_transform_layer(layer, TSTransform::new(pivot.to_vec2() * (1.0 - k) + vec2(0.0, slide), k));
+        // grow in from 94 % and rise a little while it fades in; recede under the next one
+        let k = (0.94 + 0.06 * s) * (1.0 - 0.05 * above);
+        let rise = (1.0 - s) * 26.0 - 10.0 * above;
+        let pivot = rest.center();
+        ctx.set_transform_layer(layer, TSTransform::new(pivot.to_vec2() * (1.0 - k) + vec2(0.0, rise), k));
         let interactive = above < 0.01 && !e.closing;
         let mut measured = None;
         egui::Area::new(area_id).order(Order::Foreground).fixed_pos(rest.min).interactable(interactive).show(ctx, |ui| {
-            ui.set_clip_rect(Rect::from_min_size(rest.min, vec2(w, screen.height())));
+            ui.set_clip_rect(rest.expand(30.0));
+            ui.multiply_opacity(s.clamp(0.0, 1.0));
             let painter = ui.painter();
-            let panel = Rect::from_min_size(rest.min, vec2(w, h + 40.0));
-            painter.rect_filled(panel, CornerRadius { nw: 32, ne: 32, sw: 0, se: 0 }, kit::SHEET);
+            let panel = rest;
+            painter.add(egui::epaint::Shadow { offset: [0, 12], blur: 40, spread: 0, color: Color32::from_black_alpha(140) }.as_shape(panel, CornerRadius::same(28)));
+            painter.rect_filled(panel, CornerRadius::same(28), kit::SHEET);
+            painter.rect_stroke(panel, CornerRadius::same(28), egui::Stroke::new(1.0, Color32::from_white_alpha(14)), egui::StrokeKind::Inside);
             if above > 0.0 {
-                painter.rect_filled(panel, CornerRadius { nw: 32, ne: 32, sw: 0, se: 0 }, Color32::from_black_alpha((90.0 * above) as u8));
+                painter.rect_filled(panel, CornerRadius::same(28), Color32::from_black_alpha((90.0 * above) as u8));
             }
-            painter.rect_filled(Rect::from_center_size(pos2(rest.center().x, rest.top() + 12.0), vec2(36.0, 4.0)), CornerRadius::same(2), Color32::from_white_alpha(70));
-            let inner = Rect::from_min_max(rest.min + vec2(22.0, 30.0), pos2(rest.right() - 22.0, rest.bottom() - 18.0));
+            let inner = rest.shrink2(vec2(26.0, 26.0));
             let mut cu = ui.new_child(egui::UiBuilder::new().max_rect(inner).id_salt(("profile_sheet_body", e.id)));
             let out = egui::ScrollArea::vertical().id_salt(("profile_sheet_scroll", e.id)).max_height(inner.height()).auto_shrink([false, true]).show(&mut cu, |ui| {
                 ui.set_width(inner.width());
@@ -217,7 +223,7 @@ pub(super) fn show(p: &mut ProfileUi, ctx: &egui::Context, cx: &mut Ctx, m: &Clo
                 body(p, ui, cx, m, e, &mut local);
                 local
             });
-            measured = Some(out.content_size.y + 48.0);
+            measured = Some(out.content_size.y + 52.0);
             for o in out.inner {
                 outs.push((i, o));
             }
@@ -582,6 +588,7 @@ pub(super) fn passcode_entry(ui: &mut Ui, m: &Clock, e: &mut EntryState, prof: &
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[allow(dead_code)] // setting / changing passcodes was taken out (see `Kind::Backup`)
 enum Mode {
     Set,
     Change,
@@ -1082,57 +1089,49 @@ fn edit_body(p: &mut ProfileUi, ui: &mut Ui, cx: &mut Ctx, s: &mut Edit, out: &m
     if let Some(t) = toast {
         out.push(Out::Event(ProfileEvent::Toast(t)));
     }
-    // badge + title, like the onboarding's profile step
-    let (b, _) = ui.allocate_exact_size(vec2(44.0, 44.0), Sense::hover());
-    ui.painter().circle_filled(b.center(), 22.0, kit::CIRCLE);
-    kit::glyph(ui.painter(), Rect::from_center_size(b.center(), Vec2::splat(22.0)), Glyph::Person, kit::CIRCLE_INK);
-    ui.add_space(14.0);
-    kit::title(ui, tr("Edit profile"), false);
+    // A centred dialog: title, the picture (click to change), the name, then Cancel / Done.
+    ui.vertical_centered(|ui| {
+        kit::title(ui, tr("Edit profile"), true);
+        ui.add_space(6.0);
+        ui.label(egui::RichText::new(tr("This is how your ID card shows you.")).font(crate::ui::theme::semibold(&ctx, 13.0)).color(kit::MUTED));
+        ui.add_space(22.0);
+        let current = p.photo_tex(cx, &prof);
+        let shown = s.photo.as_ref().map(|x| x.tex.clone()).or(current);
+        let letter = s.name.trim().chars().next();
+        if editable_photo(ui, Id::unique(("edit_photo", &s.id)), shown.as_ref(), if shown.is_none() { letter } else { None }) && s.picking.is_none() {
+            s.picking = Some(pick_photo(&ctx));
+        }
+        ui.add_space(8.0);
+        let hint = if s.picking.is_some() { tr("Choosing a picture…") } else { tr("Click the picture to change it") };
+        ui.label(egui::RichText::new(hint).font(crate::ui::theme::semibold(&ctx, 12.0)).color(kit::FAINT));
+    });
     ui.add_space(22.0);
-    ui.label(egui::RichText::new(tr("username")).font(crate::ui::theme::bold(&ctx, 18.0)).color(kit::MUTED));
-    ui.add_space(10.0);
+    ui.label(egui::RichText::new(tr("username")).font(crate::ui::theme::bold(&ctx, 15.0)).color(kit::MUTED));
+    ui.add_space(8.0);
     let name_resp = kit::text_field(ui, Id::unique(("edit_name", &s.id)), &mut s.name, tr("username"), store::NAME_MAX);
     match std::mem::replace(&mut s.focus, EditFocus::None) {
         EditFocus::Name => name_resp.request_focus(),
         EditFocus::Photo if s.picking.is_none() => s.picking = Some(pick_photo(&ctx)),
         _ => {}
     }
-    ui.add_space(24.0);
-    ui.label(egui::RichText::new(tr("profile picture")).font(crate::ui::theme::bold(&ctx, 18.0)).color(kit::MUTED));
-    ui.add_space(12.0);
-    let current = p.photo_tex(cx, &prof);
-    let shown = s.photo.as_ref().map(|x| x.tex.clone()).or(current);
-    if editable_photo(ui, Id::unique(("edit_photo", &s.id)), shown.as_ref(), None) && s.picking.is_none() {
-        s.picking = Some(pick_photo(&ctx));
-    }
-    ui.add_space(24.0);
-    // "Set passcode", or change / backup question / remove once there is one
-    ui.label(egui::RichText::new(tr("Passcode")).font(crate::ui::theme::bold(&ctx, 18.0)).color(kit::MUTED));
-    ui.add_space(12.0);
-    if !prof.has_passcode() {
-        if kit::wide_button(ui, tr("Set passcode"), true, false).clicked() {
-            out.push(Out::Push(Kind::Passcode(PassFlow::new(s.id.clone(), Mode::Set))));
-        }
-    } else {
-        if kit::wide_button(ui, tr("Change passcode"), true, false).clicked() {
-            out.push(Out::Push(Kind::Passcode(PassFlow::new(s.id.clone(), Mode::Change))));
-        }
-        ui.add_space(10.0);
-        let q = if prof.has_backup_question() { tr("Change backup question") } else { tr("Add a backup question") };
-        if kit::wide_button(ui, q, true, false).clicked() {
-            out.push(Out::Push(Kind::Backup(Backup { id: s.id.clone(), unlocked: false, entry: EntryState::default(), question: prof.question.clone().unwrap_or_default(), answer: String::new(), saving: None })));
-        }
-        ui.add_space(10.0);
-        if kit::wide_button(ui, tr("Remove passcode"), true, false).clicked() {
-            out.push(Out::Push(Kind::Passcode(PassFlow::new(s.id.clone(), Mode::Remove))));
-        }
-    }
-    ui.add_space(26.0);
-    ui.label(egui::RichText::new(tr("Mochy will never store your data online!")).font(crate::ui::theme::bold(&ctx, 12.0)).color(kit::FAINT));
-    ui.add_space(10.0);
+    let enter = name_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+    ui.add_space(14.0);
+    ui.vertical_centered(|ui| {
+        ui.label(egui::RichText::new(tr("Mochy will never store your data online!")).font(crate::ui::theme::bold(&ctx, 12.0)).color(kit::FAINT));
+    });
+    ui.add_space(18.0);
     // A new picture alone can be saved too (the name may still be unset).
     let ready = (!s.name.trim().is_empty() || s.photo.is_some()) && !s.saving;
-    if kit::wide_button(ui, tr("Done"), ready, true).clicked() {
+    let (cancel, done) = ui
+        .columns(2, |cols| {
+            let c = kit::wide_button(&mut cols[0], tr("Cancel"), !s.saving, false).clicked();
+            let d = kit::wide_button(&mut cols[1], tr("Done"), ready, true).clicked();
+            (c, d)
+        });
+    if cancel {
+        out.push(Out::Close);
+    }
+    if done || (enter && ready) {
         s.saving = true;
         let name = store::clean_name(&s.name);
         let picture = match &s.photo {
@@ -1199,17 +1198,13 @@ pub(super) fn create_page(ui: &mut Ui, s: &mut Create, toast: &mut Option<String
     ui.add_space(24.0);
     kit::field_label(ui, tr("Username"));
     kit::text_field(ui, Id::unique("create_name"), &mut s.name, tr("What should we call you?"), store::NAME_MAX);
-    ui.add_space(20.0);
-    kit::field_label(ui, tr("Passcode"));
-    kit::code_boxes(ui, Id::unique("create_code"), &mut s.code, false, s.busy.is_none(), 0.0);
-    ui.add_space(10.0);
-    ui.label(egui::RichText::new(tr("Optional, 6 digits. Leave it empty if you don't want one.")).font(crate::ui::theme::semibold(&ctx, 12.0)).color(kit::FAINT));
+    // (no passcode here: setting passcodes was taken out of the desktop app)
     ui.add_space(22.0);
     if s.busy.is_some() {
         ui.vertical_centered(|ui| ui.spinner());
         return None;
     }
-    let ready = !s.name.trim().is_empty() && (s.code.is_empty() || store::valid_passcode(&s.code));
+    let ready = !s.name.trim().is_empty();
     if kit::or_pill(ui, tr("Create profile"), ready).clicked() {
         let name = store::clean_name(&s.name);
         let code = s.code.clone();
