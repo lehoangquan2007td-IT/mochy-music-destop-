@@ -114,7 +114,7 @@ fn arrive(ui: &mut Ui, slot: &str, key: &str, body: impl FnOnce(&mut Ui)) {
     let frame = crate::ui::motion::Frame { offset: vec2(0.0, 20.0 * (1.0 - e)), scale: 1.0, alpha: e };
     let clip = ui.clip_rect();
     crate::ui::motion::apply(ui, clip, Some(frame), body);
-    crate::ui::pace::animate(ui.ctx());
+    crate::ui::pace::transition(ui.ctx());
 }
 
 // ---------------------------------------------------------------------------

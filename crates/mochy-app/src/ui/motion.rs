@@ -61,7 +61,9 @@ impl Frame {
             Kind::Slide { dir } => {
                 // Compose's default slide spring (stiffness 400, no bounce) + 200 ms fade.
                 let slide = critically_damped(t, 20.0);
-                Frame { offset: vec2(dir * width / 8.0 * (1.0 - slide), 0.0), scale: 1.0, alpha: fast_out_slow_in(t / 0.2) }
+                // Android cross-fades with the page going out; here only the new page
+                // is drawn, so it starts at 30 % instead of from black (no dark flash).
+                Frame { offset: vec2(dir * width / 8.0 * (1.0 - slide), 0.0), scale: 1.0, alpha: 0.3 + 0.7 * fast_out_slow_in(t / 0.2) }
             }
             Kind::CoverOpen => {
                 let s = spring(t, 150f32.sqrt(), 0.88);
@@ -81,8 +83,12 @@ impl Frame {
 #[derive(Default)]
 pub struct Motion {
     key: Option<String>,
-    start: f64,
     kind: Option<Kind>,
+    /// Seconds of the transition played so far (frame-stepped, see [`Motion::frame`]).
+    t: f32,
+    /// Frames drawn since it started, and the pass last counted.
+    frames: u32,
+    last_pass: u64,
 }
 
 impl Motion {
@@ -94,14 +100,20 @@ impl Motion {
         }
         let first = self.key.is_none();
         self.key = Some(key.to_owned());
-        self.start = ctx.input(|i| i.time);
         self.kind = if first { None } else { kind() };
+        self.reset(ctx);
+    }
+
+    fn reset(&mut self, ctx: &Context) {
+        self.t = 0.0;
+        self.frames = 0;
+        self.last_pass = ctx.cumulative_pass_nr();
     }
 
     /// Play `kind` now, the key unchanged (e.g. a tab switch inside a page).
     pub fn restart(&mut self, ctx: &Context, kind: Kind) {
-        self.start = ctx.input(|i| i.time);
         self.kind = Some(kind);
+        self.reset(ctx);
     }
 
     /// The frame to draw now, `None` once settled (or with motion off).
@@ -113,12 +125,24 @@ impl Motion {
             return None;
         }
         let speed = if speed.is_finite() { speed.clamp(0.25, 4.0) } else { 1.0 };
-        let t = ((ctx.input(|i| i.time) - self.start) as f32 * speed).max(0.0);
+        // Stepped by frame time, not wall-clock: the new page's first frame is
+        // often slow (layout, textures), and a wall-clock animation would skip
+        // its start. The clock starts after that frame, and no single step
+        // advances more than 1/40 s, so a hitch slows it instead of jumping.
+        let pass = ctx.cumulative_pass_nr();
+        if pass != self.last_pass {
+            self.last_pass = pass;
+            if self.frames > 0 {
+                self.t += ctx.input(|i| i.stable_dt).clamp(0.0, 1.0 / 40.0) * speed;
+            }
+            self.frames += 1;
+        }
+        let t = self.t;
         if t >= kind.duration() {
             self.kind = None;
             return None;
         }
-        crate::ui::pace::animate(ctx);
+        crate::ui::pace::transition(ctx);
         Some(Frame::at(kind, t, width))
     }
 }
@@ -244,7 +268,7 @@ mod tests {
     #[test]
     fn slide_comes_from_the_side_and_lands() {
         let f0 = Frame::at(Kind::Slide { dir: 1.0 }, 0.0, 800.0);
-        assert!((f0.offset.x - 100.0).abs() < 1e-3 && f0.alpha < 0.01);
+        assert!((f0.offset.x - 100.0).abs() < 1e-3 && (f0.alpha - 0.3).abs() < 0.01);
         let f1 = Frame::at(Kind::Slide { dir: -1.0 }, Kind::Slide { dir: -1.0 }.duration(), 800.0);
         assert!(f1.offset.x.abs() < 1.0 && f1.alpha > 0.99);
     }

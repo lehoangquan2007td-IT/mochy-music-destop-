@@ -142,12 +142,12 @@ pub(super) fn show(p: &mut ProfileUi, ctx: &egui::Context, cx: &mut Ctx, m: &Clo
         page(p, &mut child, cx, m, &mut w, &reg, col, &mut acts);
         if s < 1.0 {
             kit::transform_since(ui, start, col.center(), 0.97 + 0.03 * s, vec2(w.dir * col_w / 3.0 * (1.0 - s), 0.0));
-            crate::ui::pace::animate(ui.ctx());
+            crate::ui::pace::transition(ui.ctx());
         }
     });
     ctx.move_to_top(layer);
     if w.presence.running(m.now) || w.reveal.running(m.now) {
-        crate::ui::pace::animate(ctx);
+        crate::ui::pace::transition(ctx);
     }
     for a in acts {
         match a {

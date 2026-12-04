@@ -208,7 +208,7 @@ pub(super) fn show(p: &mut ProfileUi, ctx: &egui::Context, cx: &mut Ctx, m: &Clo
                 outs.push((i, o));
             }
             if above > 0.0 && above < 0.999 || s < 0.999 {
-                crate::ui::pace::animate(ui.ctx());
+                crate::ui::pace::transition(ui.ctx());
             }
         });
         ctx.move_to_top(layer);

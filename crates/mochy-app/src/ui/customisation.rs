@@ -392,7 +392,7 @@ fn specimen(ui: &Ui, r: Rect, families: &[egui::FontFamily], env: Env) {
         let prev = &families[(idx + n - 1) % n];
         draw(prev, -r.height() / 4.0 * e, 1.0 - e);
         draw(&families[idx], r.height() / 4.0 * (1.0 - e), e);
-        crate::ui::pace::animate(ui.ctx());
+        crate::ui::pace::transition(ui.ctx());
     } else {
         draw(&families[idx], 0.0, 1.0);
         if env.motion && n > 1 {
@@ -610,7 +610,7 @@ fn style_pager<T: Copy + PartialEq>(
             if (st.target - st.scroll).abs() < 0.3 {
                 st.scroll = st.target;
             } else {
-                crate::ui::pace::animate(ui.ctx());
+                crate::ui::pace::transition(ui.ctx());
             }
         } else {
             st.scroll = st.target;

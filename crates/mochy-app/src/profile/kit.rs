@@ -202,7 +202,7 @@ impl Spring {
 /// Keep repainting while something moves.
 pub fn keep_moving(ctx: &egui::Context, moving: bool) {
     if moving {
-        crate::ui::pace::animate(ctx);
+        crate::ui::pace::transition(ctx);
     }
 }
 
