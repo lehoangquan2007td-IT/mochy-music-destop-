@@ -25,6 +25,8 @@ use serde_json::Value;
 use thiserror::Error;
 
 pub mod yt_session;
+// Profiles: several people on one PC, each with their own data folder.
+pub mod profiles;
 // --- integrations + backups: DPAPI secret store and DB snapshots ---
 pub mod secrets;
 pub mod snapshot;
@@ -72,8 +74,21 @@ const SEARCH_HISTORY_MAX: i64 = 100;
 // Paths (dirs crate): %LOCALAPPDATA%/MochyMusic on Windows, XDG data on Linux.
 // ---------------------------------------------------------------------------
 
-/// Root data dir (created by [`ensure_dirs`]).
+/// The open profile's data dir (created by [`ensure_dirs`]). The first
+/// profile (everything from before profiles existed) uses [`base_data_dir`]
+/// itself; every other profile has its own folder under
+/// `<base>/profiles/<id>` (see [`profiles`]).
 pub fn data_dir() -> PathBuf {
+    match profiles::active_dirs() {
+        Some((data, _)) => data.clone(),
+        None => base_data_dir(),
+    }
+}
+
+/// The app's root data dir, `%LOCALAPPDATA%/MochyMusic` (or `MOCHY_DATA_DIR`
+/// in debug builds): the first profile's data and the shared `profiles/`
+/// folder (profile list, pictures, the other profiles' data).
+pub fn base_data_dir() -> PathBuf {
     if let Some(dir) = dev_data_dir() {
         return dir;
     }
@@ -87,8 +102,17 @@ fn dev_data_dir() -> Option<PathBuf> {
     if cfg!(debug_assertions) { std::env::var_os("MOCHY_DATA_DIR").map(PathBuf::from) } else { None }
 }
 
-/// Cache dir (album art LRU lives here).
+/// The open profile's cache dir (album art LRU lives here).
 pub fn cache_dir() -> PathBuf {
+    match profiles::active_dirs() {
+        Some((_, cache)) => cache.clone(),
+        None => base_cache_dir(),
+    }
+}
+
+/// The first profile's cache dir; other profiles cache under
+/// `<base cache>/profiles/<id>`.
+pub fn base_cache_dir() -> PathBuf {
     if let Some(dir) = dev_data_dir() {
         return dir.join("cache");
     }

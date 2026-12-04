@@ -338,6 +338,32 @@ fn backup_to_file(hub: &Arc<Hub>, dest: PathBuf, include_sign_ins: bool) {
     });
 }
 
+/// Profiles sheet → Export: the open profile's data into one zip (the same
+/// backup as Settings → Storage, without sign-ins). False when another
+/// backup job is running.
+pub fn export_profile(dest: PathBuf) -> bool {
+    let Some(h) = hub() else { return false };
+    if h.busy() {
+        return false;
+    }
+    backup_to_file(h, dest, false);
+    true
+}
+
+/// Is a backup job running?
+pub fn job_running() -> bool {
+    hub().is_some_and(|h| h.busy())
+}
+
+/// How the last backup job ended (`None` while one runs or none ran).
+pub fn job_result() -> Option<Result<String, String>> {
+    match &*hub()?.job.lock().unwrap() {
+        Job::Done(m) => Some(Ok(m.clone())),
+        Job::Failed(e) => Some(Err(e.clone())),
+        _ => None,
+    }
+}
+
 /// Back up the current data to `<data>/backups/before-restore-*.zip`, then
 /// check and stage `zip`. Used by both the file and the cloud restore.
 async fn restore_from_zip(h: &Arc<Hub>, zip: PathBuf) -> Result<archive::Manifest, String> {

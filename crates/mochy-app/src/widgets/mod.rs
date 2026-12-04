@@ -555,6 +555,30 @@ pub fn card(ui: &mut Ui, cx: &mut Ctx, src: Option<&ImageSrc>, title: &str, subt
 
 /// Song card: click plays `list` from `idx` (`as_list`) or the song + its
 /// radio; right click → menu.
+pub fn artist_card(ui: &mut Ui, cx: &mut Ctx, a: &mochy_core::models::Artist) {
+    let src = a.thumbnail_url.clone().map(ImageSrc::Url);
+    let resp = card(ui, cx, src.as_ref(), &a.name, tr("Artist"), true);
+    if resp.clicked() {
+        cx.act(Action::Navigate(Route::Artist(a.id.clone())));
+    }
+    resp.context_menu(|ui| menus::artist_menu(ui, cx, a));
+}
+
+pub fn playlist_card(ui: &mut Ui, cx: &mut Ctx, p: &mochy_core::models::Playlist) {
+    let src = p.thumbnail_url.clone().map(ImageSrc::Url);
+    let sub = if p.song_count > 0 { format!("{} · {}", tr("Playlist"), i18n::songs_count(p.song_count as usize)) } else { tr("Playlist").into() };
+    let resp = card(ui, cx, src.as_ref(), &p.name, &sub, false);
+    resp.context_menu(|ui| menus::playlist_menu(ui, cx, p));
+    if resp.clicked() {
+        let id = p.browse_id.clone().unwrap_or_else(|| p.id.clone());
+        if id.starts_with("LP") {
+            cx.act(Action::Navigate(Route::LocalPlaylist(id)));
+        } else {
+            cx.act(Action::Navigate(Route::Playlist(id)));
+        }
+    }
+}
+
 pub fn song_card(ui: &mut Ui, cx: &mut Ctx, list: &Arc<Vec<Song>>, idx: usize, as_list: bool) {
     let s = &list[idx];
     let src = crate::images::song_src(s);
