@@ -13,6 +13,7 @@ pub mod fonts;
 pub mod fonts_ui;
 pub mod onboarding;
 pub mod settings_search;
+pub mod sheet;
 // ---- update notification sheet ----
 pub mod update_modal;
 // ---- floating desktop lyrics ----

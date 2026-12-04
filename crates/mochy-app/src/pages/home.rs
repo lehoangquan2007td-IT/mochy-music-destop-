@@ -8,7 +8,7 @@
 
 use egui::{RichText, Ui};
 
-use super::Data;
+use super::{Data, NowInfo};
 use crate::actions::{Action, Ctx};
 use crate::browse::{BrowseAction, BrowseState, Slot};
 use crate::nav::Route;
@@ -17,9 +17,17 @@ use crate::widgets::shelves::{self, see_all_action};
 use crate::widgets::{self, TEXT_DIM};
 
 /// Returns `true` when the user asked to retry loading the home feed.
-pub fn show(ui: &mut Ui, cx: &mut Ctx, data: &Data, st: &BrowseState) -> bool {
+pub fn show(ui: &mut Ui, cx: &mut Ctx, data: &Data, st: &BrowseState, now: &NowInfo, grad: (egui::Color32, egui::Color32)) -> bool {
     let mut retry = false;
     widgets::page_title(ui, greeting(st.lib.utc_offset_secs));
+    if let Some(line) = super::home_hero::listening_line(st) {
+        super::home_hero::listening_label(ui, &line);
+    }
+
+    // Radio (what is playing, on a turntable) + recommendations.
+    if st.home.selected.is_none() {
+        super::home_hero::show(ui, cx, now, grad, data, st);
+    }
 
     // Mood chips.
     if !st.home.chips.is_empty() {

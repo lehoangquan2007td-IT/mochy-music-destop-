@@ -2,6 +2,8 @@
 
 pub mod detail;
 pub mod home;
+pub mod home_hero;
+pub mod art_field;
 pub mod library;
 pub mod now_playing;
 pub mod player_bar;

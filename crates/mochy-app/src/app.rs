@@ -101,6 +101,8 @@ pub struct MochyApp {
     lib: LibUi,
     np: NpUi,
     np_open: bool,
+    /// Slide of the Now Playing sheet (spring, 0 hidden … 1 open).
+    np_sheet: crate::ui::sheet::Sheet,
     np_tab: SideTab,
     side_panel: Option<SideTab>,
     lyrics: LyricsState,
@@ -111,6 +113,8 @@ pub struct MochyApp {
     accent_target: Color32,
     accent_applied: (Color32, bool),
     art_colors: Option<(String, Color32, (Color32, Color32))>,
+    /// Colour map of the current cover (Home backdrop / radio card).
+    art_field: Option<std::sync::Arc<pages::art_field::ArtField>>,
     media: Option<MediaKeys>,
     toasts: Vec<Toast>,
     actions: Vec<Action>,
@@ -265,6 +269,7 @@ impl MochyApp {
             lib: LibUi::default(),
             np: NpUi::default(),
             np_open: false,
+            np_sheet: Default::default(),
             np_tab: SideTab::Lyrics,
             side_panel: None,
             lyrics: LyricsState::Idle,
@@ -275,6 +280,7 @@ impl MochyApp {
             accent_target: accent,
             accent_applied: (accent, false),
             art_colors: None,
+            art_field: None,
             media,
             toasts: Vec::new(),
             actions: Vec::new(),
@@ -1249,10 +1255,12 @@ impl MochyApp {
                     let a = theme::extract_accent(&small.rgba, small.w, small.h);
                     let g = theme::extract_gradient(&small.rgba, small.w, small.h);
                     self.art_colors = Some((key, a, g));
+                    self.art_field = pages::art_field::ArtField::from_rgba(&small.rgba, small.w, small.h).map(std::sync::Arc::new);
                 }
             }
         } else {
             self.art_colors = None;
+            self.art_field = None;
         }
         let ap = &self.settings.appearance;
         self.accent_target = if ap.dynamic_theme {
@@ -1367,20 +1375,52 @@ impl MochyApp {
             playing: now.playing,
         };
 
-        if self.np_open {
-            egui::CentralPanel::no_frame().show(ui, |ui| {
-                let d = SideData {
-                    queue: &self.player.queue,
-                    lyrics: &self.lyrics,
-                    related: related_key.as_ref().and_then(|k| self.data.related.get(k)),
-                    lyrics_scale: self.settings.lyrics.text_size,
-                    lyrics_enabled: self.settings.lyrics.show,
-                    lyrics_global_offset_ms: self.settings.lyrics.global_offset_ms,
-                    floating_lyrics: (self.settings.lyrics.floating.enabled, self.settings.lyrics.floating.locked),
-                };
-                pages::now_playing::expanded(ui, &mut cx, &now, &d, &mut self.np_tab, &mut self.np, &mut self.lyrics_view, grad);
-            });
-            return;
+        // ---- Now Playing sheet ------------------------------------------------------
+        // Slides up from the bottom over a dimming page when opened and back
+        // down when closed (spring motion, see `ui::sheet`). Fully open it is
+        // drawn on the background layer like a page, instead of the main UI.
+        let full = ui.max_rect();
+        let s = self.np_sheet.step(ui.ctx(), self.np_open, self.settings.appearance.animation_speed, pages::player_styles::animations());
+        if s > 0.0 {
+            let settled = self.np_open && s >= 1.0;
+            let sheet_layer = egui::LayerId::new(egui::Order::Foreground, Id::unique("np_sheet_layer"));
+            let layer = if settled { egui::LayerId::background() } else { sheet_layer };
+            if !settled {
+                let top = full.top() + (1.0 - s) * full.height();
+                ui.ctx().set_transform_layer(sheet_layer, egui::emath::TSTransform::from_translation(vec2(0.0, top - full.top())));
+                // Dim the page under the sheet and keep clicks off it meanwhile.
+                let dim_layer = egui::LayerId::new(egui::Order::Middle, Id::unique("np_sheet_dim"));
+                let mut dim = ui.new_child(egui::UiBuilder::new().id_salt("np_sheet_dim").layer_id(dim_layer).max_rect(full));
+                dim.set_clip_rect(full);
+                let _ = dim.interact(full, Id::unique("np_sheet_block"), egui::Sense::click_and_drag());
+                let p = dim.painter();
+                p.rect_filled(full, 0.0, Color32::from_black_alpha((150.0 * s) as u8));
+                // Soft shadow over the sheet's top edge.
+                let mut m = egui::Mesh::default();
+                let sh = egui::Rect::from_min_max(egui::pos2(full.left(), top - 28.0), egui::pos2(full.right(), top));
+                m.colored_vertex(sh.left_top(), Color32::TRANSPARENT);
+                m.colored_vertex(sh.right_top(), Color32::TRANSPARENT);
+                m.colored_vertex(sh.left_bottom(), Color32::from_black_alpha(110));
+                m.colored_vertex(sh.right_bottom(), Color32::from_black_alpha(110));
+                m.add_triangle(0, 1, 2);
+                m.add_triangle(1, 3, 2);
+                p.add(egui::Shape::mesh(m));
+            }
+            let mut sheet = ui.new_child(egui::UiBuilder::new().id_salt("np_sheet").layer_id(layer).max_rect(full));
+            sheet.set_clip_rect(full);
+            let d = SideData {
+                queue: &self.player.queue,
+                lyrics: &self.lyrics,
+                related: related_key.as_ref().and_then(|k| self.data.related.get(k)),
+                lyrics_scale: self.settings.lyrics.text_size,
+                lyrics_enabled: self.settings.lyrics.show,
+                lyrics_global_offset_ms: self.settings.lyrics.global_offset_ms,
+                floating_lyrics: (self.settings.lyrics.floating.enabled, self.settings.lyrics.floating.locked),
+            };
+            pages::now_playing::expanded(&mut sheet, &mut cx, &now, &d, &mut self.np_tab, &mut self.np, &mut self.lyrics_view, grad);
+            if settled {
+                return;
+            }
         }
 
         // ---- bottom bar --------------------------------------------------------
@@ -1451,6 +1491,12 @@ impl MochyApp {
         egui::CentralPanel::no_frame()
             .frame(egui::Frame::new().fill(bg).inner_margin(egui::Margin { left: 28, right: 20, top: 12, bottom: 0 }))
             .show(ui, |ui| {
+                // Home: the playing song's colours behind the top of the page.
+                if matches!(self.nav.current(), Route::Home) {
+                    let m = ui.max_rect();
+                    let panel = egui::Rect::from_min_max(m.min - vec2(28.0, 12.0), m.max + vec2(20.0, 0.0));
+                    pages::home_hero::backdrop(ui, panel, bg, self.art_field.as_deref().filter(|_| now.song.is_some()));
+                }
                 // Top bar: back / forward.
                 ui.horizontal(|ui| {
                     ui.add_enabled_ui(self.nav.can_back(), |ui| {
@@ -1478,7 +1524,7 @@ impl MochyApp {
                 egui::ScrollArea::vertical().id_salt(("page", format!("{route:?}"))).auto_shrink([false, false]).show(ui, |ui| {
                     ui.set_max_width(ui.available_width() - 8.0);
                     match &route {
-                        Route::Home => home_retry = pages::home::show(ui, &mut cx, &self.data, &self.browse),
+                        Route::Home => home_retry = pages::home::show(ui, &mut cx, &self.data, &self.browse, &now, grad),
                         Route::Search => {
                             // Library lists for the offline search (local files first).
                             let library = [&self.data.local, &self.browse.lib.songs, &self.data.liked];

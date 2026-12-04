@@ -1627,6 +1627,10 @@ static VI: LazyLock<HashMap<&'static str, &'static str>> = LazyLock::new(|| {
         ("Softly pulls the song into the distance behind the incoming track", "Nhẹ nhàng đẩy bài hát ra xa sau bài đang vào"),
         ("Mix without tempo changes", "Trộn không đổi tempo"),
         ("Crossmix never speeds a song up: only songs already at one tempo lock on the beat", "Crossmix không bao giờ tăng tốc bài hát: chỉ các bài vốn cùng tempo mới khóa nhịp"),
+        ("Today you've listened {h} h", "Hôm nay bạn đã nghe {h} giờ"),
+        ("This week sounds like {artist}", "Tuần này nghe nhiều nhất: {artist}"),
+        ("From YouTube Music", "Từ YouTube Music"),
+        ("What you play most lately", "Những bài bạn nghe nhiều gần đây"),
     ])
 });
 

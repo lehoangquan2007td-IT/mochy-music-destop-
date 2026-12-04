@@ -66,19 +66,10 @@ pub fn show(ui: &mut Ui, cx: &mut Ctx, now: &NowInfo, art: Rect, tex: Option<&Te
     let s = art.width().min(art.height());
     let plinth = Rect::from_center_size(art.center(), vec2(s, s));
     // Plinth: soft shadow, graphite body, a lighter top edge.
-    p.rect_filled(plinth.expand(4.0).translate(vec2(0.0, 10.0)), CornerRadius::same(30), Color32::from_black_alpha(90));
-    let mut m = Mesh::default();
+    p.add(egui::epaint::Shadow { offset: [0, 6], blur: 18, spread: 0, color: Color32::from_black_alpha(110) }.as_shape(plinth, CornerRadius::same(26)));
     let (top, bottom) = (Color32::from_rgb(0x34, 0x34, 0x38), Color32::from_rgb(0x1A, 0x1A, 0x1D));
-    m.colored_vertex(plinth.left_top(), top);
-    m.colored_vertex(plinth.right_top(), top);
-    m.colored_vertex(plinth.left_bottom(), bottom);
-    m.colored_vertex(plinth.right_bottom(), bottom);
-    m.add_triangle(0, 1, 2);
-    m.add_triangle(1, 3, 2);
-    p.with_clip_rect(plinth).add(Shape::mesh(m));
+    rounded_gradient(&p, plinth, top, bottom, 26.0);
     p.rect_stroke(plinth, CornerRadius::same(26), Stroke::new(1.0, Color32::from_white_alpha(22)), egui::StrokeKind::Inside);
-    // Corner the plinth by painting the outside corners with the backdrop's dark.
-    // (The mesh is square; a rounded stroke on top reads as rounded.)
     // Platter rim + record.
     p.circle_filled(g.center, g.radius * 1.04, Color32::from_rgb(0x0B, 0x0B, 0x0D));
     p.circle_stroke(g.center, g.radius * 1.04, Stroke::new(1.5, Color32::from_white_alpha(30)));
@@ -177,6 +168,24 @@ pub fn show(ui: &mut Ui, cx: &mut Ctx, now: &NowInfo, art: Rect, tex: Option<&Te
         p.circle_stroke(stylus, 16.0 + 4.0 * lift, Stroke::new(1.5, Color32::from_white_alpha((60.0 * lift) as u8)));
     }
     let _ = Align2::CENTER_CENTER;
+}
+
+/// Rounded rect with a vertical gradient: the rounded caps take the end
+/// colours, a gradient mesh covers the straight middle.
+pub fn rounded_gradient(p: &egui::Painter, r: Rect, top: Color32, bottom: Color32, radius: f32) {
+    let cap = radius.min(r.height() / 2.0);
+    let cr = cap as u8;
+    p.rect_filled(Rect::from_min_max(r.min, pos2(r.right(), r.top() + cap * 2.0)), CornerRadius { nw: cr, ne: cr, sw: 0, se: 0 }, top);
+    p.rect_filled(Rect::from_min_max(pos2(r.left(), r.bottom() - cap * 2.0), r.max), CornerRadius { nw: 0, ne: 0, sw: cr, se: cr }, bottom);
+    let mid = Rect::from_min_max(pos2(r.left(), r.top() + cap), pos2(r.right(), r.bottom() - cap));
+    let mut m = Mesh::default();
+    m.colored_vertex(mid.left_top(), top);
+    m.colored_vertex(mid.right_top(), top);
+    m.colored_vertex(mid.left_bottom(), bottom);
+    m.colored_vertex(mid.right_bottom(), bottom);
+    m.add_triangle(0, 1, 2);
+    m.add_triangle(1, 3, 2);
+    p.add(Shape::mesh(m));
 }
 
 fn dist_to_segment(p: Pos2, a: Pos2, b: Pos2) -> f32 {
