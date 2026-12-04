@@ -21,3 +21,5 @@ pub mod floating_lyrics;
 // ---- settings hub: page motion + Android-style controls ----
 pub mod controls;
 pub mod motion;
+// ---- customisation page ----
+pub mod customisation;

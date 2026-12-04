@@ -97,6 +97,9 @@ pub struct LyricsView {
     /// Translation / romanization for the lyrics on screen + display options (pushed in by
     /// the app's lyrics-extras engine every frame).
     pub extras: LineExtras,
+    /// Draw only (no seeking, scrolling or hover): the customisation page's
+    /// live previews.
+    pub passive: bool,
     scroll: f32,
     manual_until: f64,
     snap_next: bool,
@@ -131,6 +134,7 @@ impl Default for LyricsView {
             align: LyricsAlign::Left,
             line_spacing: 1.0,
             extras: Default::default(),
+            passive: false,
             scroll: 0.0,
             manual_until: f64::NEG_INFINITY,
             snap_next: true,
@@ -290,7 +294,7 @@ impl LyricsView {
 
     fn synced(&mut self, ui: &mut Ui, lyrics: &Lyrics, pos: f64, offset_ms: i32, accent: Color32) -> Option<f64> {
         let rect = ui.available_rect_before_wrap();
-        let resp = ui.allocate_rect(rect, Sense::click_and_drag());
+        let resp = ui.allocate_rect(rect, if self.passive { Sense::hover() } else { Sense::click_and_drag() });
         if rect.width() < 40.0 || rect.height() < 40.0 {
             return None;
         }
@@ -343,7 +347,7 @@ impl LyricsView {
         let max_scroll = (layout.total_h - view_h * ANCHOR).max(min_scroll);
 
         let mut manual_input = false;
-        if resp.hovered() {
+        if resp.hovered() && !self.passive {
             let wheel = ui.input(|i| i.smooth_scroll_delta.y);
             if wheel != 0.0 {
                 self.scroll -= wheel;
@@ -387,7 +391,9 @@ impl LyricsView {
         let hold_sharp = manual || self.returning;
 
         // ---------------- painting ----------------
-        let pointer = resp.hover_pos();
+        let pointer = if self.passive { None } else { resp.hover_pos() };
+        // Settings → Customisation → Lyrics animation (Android `LyricsMotionStyle`).
+        let style = self.extras.opts.motion_style;
         let mut clicked_time = None;
         let click_pos = if resp.clicked() { resp.interact_pointer_pos() } else { None };
         let time = now as f32;
@@ -408,7 +414,8 @@ impl LyricsView {
             let it = &layout.items[idx];
             let d_items = idx as i64 - follow_item as i64;
             // Cascade: items below the followed one lag a little behind.
-            let lag = if manual { 0.0 } else { (d_items.max(0) as f32 * 0.06).min(0.4) };
+            // (Style 2 and Plain scroll as one piece.)
+            let lag = if manual || !style.rises_words() { 0.0 } else { (d_items.max(0) as f32 * 0.06).min(0.4) };
             let item_scroll = self.scroll - remaining * lag;
             let top = rect.top() + it.y - item_scroll;
             if top > rect.bottom() + margin * 0.2 {
@@ -507,7 +514,12 @@ impl LyricsView {
                             Some((s, e)) => ((t - s) / (e - s).max(0.01)).clamp(0.0, 1.0) as f32,
                             None => 1.0,
                         };
-                        let rise = if tok.timing.is_some() { rise_px * ease_out(p) * h_anim } else { 0.0 };
+                        let rise = match tok.timing {
+                            Some(_) if style.rises_words() => rise_px * ease_out(p) * h_anim,
+                            // Style 2's wave: each word lifts and settles while it is sung.
+                            Some(_) if style == mochy_core::settings::LyricsMotionStyle::Legacy => rise_px * 0.9 * (p * std::f32::consts::PI).sin() * h_anim,
+                            _ => 0.0,
+                        };
                         let origin = origin - vec2(0.0, rise);
 
                         let dim_col = Color32::from_white_alpha(alpha_u8(dim_alpha + (0.38 * bright_alpha - dim_alpha).max(0.0) * h_anim));
@@ -558,6 +570,7 @@ impl LyricsView {
                         // Held note: soft glow while it lasts.
                         if let Some((s, e)) = tok.timing
                             && e - s > 1.0
+                            && style.shaded()
                         {
                             let glow = glow_tint.gamma_multiply(0.16 * bright_alpha * (1.0 - (p - 0.5).abs()));
                             for off in [vec2(1.5, 0.0), vec2(-1.5, 0.0), vec2(0.0, 1.5), vec2(0.0, -1.5)] {

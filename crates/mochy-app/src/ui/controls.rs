@@ -39,30 +39,53 @@ pub fn switch(ui: &mut Ui, on: &mut bool, text: impl Into<WidgetText>) -> Respon
         let text_color = if enabled { TEXT } else { TEXT_DIM.gamma_multiply(0.6) };
         ui.painter().galley(egui::pos2(rect.left(), rect.center().y - galley.size().y / 2.0), galley, text_color);
 
-        let accent = ui.visuals().selection.bg_fill;
         let tr = Rect::from_center_size(egui::pos2(rect.right() - track.x / 2.0, rect.center().y), track);
-        let off = lerp_color(Color32::from_rgb(0x3A, 0x3A, 0x3E), Color32::from_rgb(0x48, 0x48, 0x4D), hover);
-        let mut fill = lerp_color(off, accent, t);
-        if !enabled {
-            fill = fill.gamma_multiply(0.45);
-        }
-        ui.painter().rect_filled(tr, track.y / 2.0, fill);
-        // The knob stretches a little while it is pressed, like iOS.
-        let press = ui.ctx().animate_bool_with_time(resp.id.with("press"), resp.is_pointer_button_down_on(), 0.12);
-        let r = track.y / 2.0 - 3.0;
-        let stretch = press * 5.0;
-        let x0 = tr.left() + 3.0 + r;
-        let x1 = tr.right() - 3.0 - r;
-        let cx = x0 + (x1 - x0) * t;
-        let knob = Rect::from_min_max(
-            egui::pos2(cx - r - stretch * t, tr.center().y - r),
-            egui::pos2(cx + r + stretch * (1.0 - t), tr.center().y + r),
-        );
-        let knob_color = if enabled { Color32::WHITE } else { Color32::from_gray(150) };
-        ui.painter().rect_filled(knob.translate(vec2(0.0, 1.0)), r, Color32::from_black_alpha(40));
-        ui.painter().rect_filled(knob, r, knob_color);
+        paint_switch(ui, &resp, tr, t, hover, enabled);
     }
     resp
+}
+
+/// The switch alone (no label) in `rect` (40 × 24 looks right); click
+/// toggles `on`. For switches inside cards (Settings → Customisation).
+pub fn switch_at(ui: &mut Ui, id: Id, rect: Rect, on: &mut bool) -> Response {
+    let mut resp = ui.interact(rect, id, Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    if resp.clicked() {
+        *on = !*on;
+        resp.mark_changed();
+    }
+    if ui.is_rect_visible(rect) {
+        let enabled = ui.is_enabled();
+        let t = ui.ctx().animate_bool_with_time_and_easing(resp.id, *on, QUICK, easing::cubic_out);
+        let hover = ui.ctx().animate_bool_with_time(resp.id.with("hover"), resp.hovered() && enabled, QUICK);
+        paint_switch(ui, &resp, rect, t, hover, enabled);
+    }
+    resp
+}
+
+/// Track + knob of a switch `t` of the way on.
+fn paint_switch(ui: &Ui, resp: &Response, tr: Rect, t: f32, hover: f32, enabled: bool) {
+    let track = tr.size();
+    let accent = ui.visuals().selection.bg_fill;
+    let off = lerp_color(Color32::from_rgb(0x3A, 0x3A, 0x3E), Color32::from_rgb(0x48, 0x48, 0x4D), hover);
+    let mut fill = lerp_color(off, accent, t);
+    if !enabled {
+        fill = fill.gamma_multiply(0.45);
+    }
+    ui.painter().rect_filled(tr, track.y / 2.0, fill);
+    // The knob stretches a little while it is pressed, like iOS.
+    let press = ui.ctx().animate_bool_with_time(resp.id.with("press"), resp.is_pointer_button_down_on(), 0.12);
+    let r = track.y / 2.0 - 3.0;
+    let stretch = press * 5.0;
+    let x0 = tr.left() + 3.0 + r;
+    let x1 = tr.right() - 3.0 - r;
+    let cx = x0 + (x1 - x0) * t;
+    let knob = Rect::from_min_max(
+        egui::pos2(cx - r - stretch * t, tr.center().y - r),
+        egui::pos2(cx + r + stretch * (1.0 - t), tr.center().y + r),
+    );
+    let knob_color = if enabled { Color32::WHITE } else { Color32::from_gray(150) };
+    ui.painter().rect_filled(knob.translate(vec2(0.0, 1.0)), r, Color32::from_black_alpha(40));
+    ui.painter().rect_filled(knob, r, knob_color);
 }
 
 /// Sub-options that unfold / fold over ~0.2 s instead of popping in

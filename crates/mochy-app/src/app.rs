@@ -1924,7 +1924,7 @@ impl MochyApp {
     fn run_shots(&mut self, ctx: &egui::Context) {
         let Some(sr) = self.shots.as_mut() else { return };
         // (name, route, seconds to wait before the shot — Home waits for network/art)
-        let steps: [(&str, Route, f32); 20] = [
+        let steps: [(&str, Route, f32); 21] = [
             ("home", Route::Home, 12.0),
             ("search", Route::Search, 3.0),
             ("library", Route::Library(LibTab::History), 3.0),
@@ -1947,6 +1947,8 @@ impl MochyApp {
             ("settings_playback", Route::SettingsPage(crate::nav::SettingsPage::Playback), 3.0),
             ("settings_now_playing", Route::SettingsPage(crate::nav::SettingsPage::NowPlaying), 3.0),
             ("settings_customisation", Route::SettingsPage(crate::nav::SettingsPage::Customisation), 3.0),
+            // ---- customisation: a playlist header (`MOCHY_SHOTS_PLAYLIST_STYLE=flow|classic|minimal`) ----
+            ("playlist", Route::Playlist("VLPLtJCksbabIPyfutcI3Kx9mg6h87p2DXzE".into()), 9.0),
         ];
         ctx.request_repaint_after(Duration::from_millis(100));
         // `MOCHY_SHOTS_ONLY=now_playing,settings`: just those shots.
