@@ -61,6 +61,9 @@ pub struct Appearance {
     pub animation_speed: f32,
     /// Reduce transparency/blur-heavy effects for performance.
     pub disable_blur: bool,
+    /// Built-in looks that are on (Settings → Modules → Look & Glass
+    /// modules: `builtin-liquid-glass`, `builtin-oled-obsidian`, …).
+    pub looks: Vec<String>,
     // ---- customisation page (Android `CustomisationScreen`) ----
     /// How strong the frosted glass is, px (Android `BlurStrengthPxKey`, 10–50).
     #[serde(default = "default_blur_strength")]
@@ -86,6 +89,7 @@ impl Default for Appearance {
             thumbnail_corner_radius: 8.0,
             animation_speed: 1.0,
             disable_blur: false,
+            looks: Vec::new(),
             blur_strength: DEFAULT_BLUR_STRENGTH,
             blur_quality: BlurQuality::default(),
             playlist_style: PlaylistStyle::default(),

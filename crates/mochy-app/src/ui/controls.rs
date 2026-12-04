@@ -67,11 +67,20 @@ fn paint_switch(ui: &Ui, resp: &Response, tr: Rect, t: f32, hover: f32, enabled:
     let track = tr.size();
     let accent = ui.visuals().selection.bg_fill;
     let off = lerp_color(Color32::from_rgb(0x3A, 0x3A, 0x3E), Color32::from_rgb(0x48, 0x48, 0x4D), hover);
-    let mut fill = lerp_color(off, accent, t);
-    if !enabled {
-        fill = fill.gamma_multiply(0.45);
+    let look = crate::ui::looks::current();
+    if let (Some(a2), true) = (look.accent2, enabled) {
+        // Cyber Indigo / Sakura Mist: the "on" track is a two-colour gradient
+        ui.painter().rect_filled(tr, track.y / 2.0, off);
+        if t > 0.0 {
+            crate::ui::looks::gradient_pill(ui, tr, accent.gamma_multiply(t), a2.gamma_multiply(t));
+        }
+    } else {
+        let mut fill = lerp_color(off, accent, t);
+        if !enabled {
+            fill = fill.gamma_multiply(0.45);
+        }
+        ui.painter().rect_filled(tr, track.y / 2.0, fill);
     }
-    ui.painter().rect_filled(tr, track.y / 2.0, fill);
     // The knob stretches a little while it is pressed, like iOS.
     let press = ui.ctx().animate_bool_with_time(resp.id.with("press"), resp.is_pointer_button_down_on(), 0.12);
     let r = track.y / 2.0 - 3.0;
@@ -130,10 +139,18 @@ pub fn category_bubble(ui: &mut Ui, id: Id, icon: Icon, title: &str, selected: b
         let hover = ctx.animate_bool_with_time(id.with("hover"), resp.hovered(), QUICK);
         let sel = ctx.animate_bool_with_time(id.with("sel"), selected, 0.22);
         let press = ctx.animate_bool_with_time(id.with("press"), resp.is_pointer_button_down_on(), 0.1);
-        let fill = lerp_color(lerp_color(BUBBLE, BUBBLE_HOVER, hover), BUBBLE_SELECTED, sel);
+        let base = crate::ui::looks::card_fill(BUBBLE);
+        let fill = lerp_color(lerp_color(base, lerp_color(base, Color32::WHITE, 0.06), hover), BUBBLE_SELECTED, sel);
         // Pressed: the bubble sinks in by a hair.
         let r = rect.shrink(press * 2.0);
         ui.painter().rect_filled(r, 22.0, fill);
+        let look = crate::ui::looks::current();
+        if look.glass {
+            ui.painter().rect_stroke(r, 22.0, egui::Stroke::new(1.0, Color32::from_white_alpha(36)), egui::StrokeKind::Inside);
+            crate::ui::looks::rim(ui, r, 22.0);
+        } else if let Some(b) = look.card_border {
+            ui.painter().rect_stroke(r, 22.0, egui::Stroke::new(1.0, b), egui::StrokeKind::Inside);
+        }
         let badge = egui::pos2(r.left() + 16.0 + 20.0, r.center().y);
         ui.painter().circle_filled(badge, 20.0, ICON_BG);
         icons::paint(ui.painter(), Rect::from_center_size(badge, vec2(20.0, 20.0)), icon, Color32::WHITE);

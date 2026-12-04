@@ -43,6 +43,7 @@ struct Entry {
 enum Kind {
     Profiles { busy: Option<String> },
     Edit(Edit),
+    #[allow(dead_code)] // only the debug screenshots open it since setting passcodes was removed
     Passcode(PassFlow),
     // Passcodes can't be set any more; these stay so a profile locked by an
     // earlier build can still be unlocked, and its passcode removed.
@@ -596,6 +597,7 @@ enum Mode {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[allow(dead_code)]
 enum Step {
     Current,
     New,
@@ -615,6 +617,7 @@ struct PassFlow {
 }
 
 impl PassFlow {
+    #[allow(dead_code)]
     fn new(id: String, change: Mode) -> Self {
         PassFlow { id, change, step: if change == Mode::Set { Step::New } else { Step::Current }, entry: EntryState::default(), code: String::new(), first: String::new(), mismatch: false, saving: None, saved_text: "" }
     }

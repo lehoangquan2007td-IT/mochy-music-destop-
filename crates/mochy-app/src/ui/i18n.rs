@@ -184,6 +184,13 @@ static VI: LazyLock<HashMap<&'static str, &'static str>> = LazyLock::new(|| {
         ("Storage", "Bộ nhớ"),
         ("About", "Giới thiệu"),
         // ---- settings hub ----
+        ("Look & Glass modules", "Mô-đun giao diện & kính"),
+        ("Built-in looks. Turn one or more on; your own settings come back when you turn them off.", "Giao diện có sẵn. Bật một hoặc nhiều cái; tắt đi thì cài đặt của bạn trở lại như cũ."),
+        ("by", "bởi"),
+        ("Refractive frosted glass edges, specular rim highlights, and translucent floating bars.", "Viền kính mờ khúc xạ, vệt sáng ở mép và các thanh nổi trong suốt."),
+        ("Pure #000000 ink-black surfaces with crisp hairline borders for high-contrast displays.", "Bề mặt đen tuyền #000000 với viền mảnh sắc nét, hợp màn hình OLED tương phản cao."),
+        ("Soft cherry-blossom rose accents, rosy glow highlights, and velvety plum surfaces.", "Màu nhấn hồng anh đào dịu, ánh hồng phát sáng và nền tím mận mềm mại."),
+        ("Electric cyan-indigo audio glow with crisp neon active indicators.", "Ánh sáng xanh cyan–chàm rực rỡ với các chỉ báo neon sắc nét."),
         ("App behaviour", "Hành vi ứng dụng"),
         ("Integrations", "Tích hợp"),
         ("Pick a category on the left to see its settings.", "Chọn một mục bên trái để xem cài đặt của nó."),

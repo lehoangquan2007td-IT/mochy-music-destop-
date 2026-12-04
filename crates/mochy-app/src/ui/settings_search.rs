@@ -175,11 +175,12 @@ fn draw_group(ui: &mut Ui, title: &str, body: impl FnOnce(&mut Ui)) {
     ui.add_space(10.0);
     ui.label(RichText::new(title).font(crate::ui::theme::subheading(ui.ctx(), 18.0)).strong().color(TEXT));
     ui.add_space(6.0);
-    egui::Frame::new().fill(widgets::SURFACE).corner_radius(14).inner_margin(16).show(ui, |ui| {
+    let r = crate::ui::looks::card_frame(widgets::SURFACE, 14).inner_margin(16).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = 10.0;
         body(ui);
     });
+    crate::ui::looks::card_finish(ui, r.response.rect, 14.0);
 }
 
 fn passthrough<R>(ui: &mut Ui, body: impl FnOnce(&mut Ui) -> R) -> R {

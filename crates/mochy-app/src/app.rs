@@ -1320,7 +1320,11 @@ impl MochyApp {
             self.art_field = None;
         }
         let ap = &self.settings.appearance;
-        self.accent_target = if ap.dynamic_theme {
+        // a built-in look's accent (Sakura Mist, Cyber Indigo) wins over the theme
+        let look_accent = crate::ui::looks::Look::from_ids(&ap.looks).accent;
+        self.accent_target = if let Some(a) = look_accent {
+            a
+        } else if ap.dynamic_theme {
             self.art_colors.as_ref().map(|a| a.1).unwrap_or(theme::DEFAULT_ACCENT)
         } else {
             ap.selected_theme_color.map(rgb_u32).unwrap_or(theme::DEFAULT_ACCENT)
@@ -1341,7 +1345,7 @@ impl MochyApp {
             ctx.request_repaint();
         }
         // theme::apply only when settled (it may rebuild fonts/visuals).
-        let want = (self.accent, self.settings.appearance.pure_black);
+        let want = (self.accent, self.settings.appearance.pure_black || crate::ui::looks::Look::from_ids(&self.settings.appearance.looks).black);
         if self.accent == self.accent_target && want != self.accent_applied {
             theme::apply(ctx, want.0, want.1);
             self.accent_applied = want;
@@ -1404,7 +1408,9 @@ impl MochyApp {
 
     fn draw(&mut self, ui: &mut Ui) {
         let now = self.now_info();
-        let bg = if self.settings.appearance.pure_black { Color32::BLACK } else { Color32::from_rgb(0x0B, 0x0B, 0x0C) };
+        crate::ui::looks::update(&self.settings);
+        let look = crate::ui::looks::current();
+        let bg = if self.settings.appearance.pure_black || look.black { Color32::BLACK } else { Color32::from_rgb(0x0B, 0x0B, 0x0C) };
         let radius = self.settings.appearance.thumbnail_corner_radius;
         let current_id = now.song.as_ref().map(|s| s.id.clone());
 
@@ -1483,11 +1489,23 @@ impl MochyApp {
         // ---- bottom bar --------------------------------------------------------
         egui::Panel::bottom("player_bar")
             .exact_size(pages::player_bar::BAR_H)
-            .frame(egui::Frame::new().fill(widgets::lerp_color(bg, Color32::from_rgb(0x1A, 0x1A, 0x1C), 0.8)))
+            .frame(egui::Frame::new().fill(if look.black {
+                Color32::BLACK
+            } else if look.glass {
+                Color32::from_rgb(0x12, 0x13, 0x1A)
+            } else {
+                widgets::lerp_color(bg, Color32::from_rgb(0x1A, 0x1A, 0x1C), 0.8)
+            }))
             .show_separator_line(false)
             .show(ui, |ui| {
                 // Thin accent progress line on top of the bar.
                 let r = ui.max_rect();
+                if look.glass {
+                    // Liquid Glass: a frosted gradient bar with a lit rim
+                    crate::ui::looks::vertical_gradient(ui, r, Color32::from_rgb(24, 26, 35), Color32::from_rgb(14, 15, 21));
+                } else if look.black {
+                    ui.painter().hline(r.x_range(), r.top() + 0.5, egui::Stroke::new(1.0, Color32::from_white_alpha(28)));
+                }
                 let frac = if now.duration > 0.0 { (now.pos / now.duration).clamp(0.0, 1.0) as f32 } else { 0.0 };
                 let mut line = egui::Rect::from_min_size(r.min, vec2(r.width(), 1.0));
                 ui.painter().rect_filled(line, 0.0, Color32::from_white_alpha(14));
@@ -1499,9 +1517,17 @@ impl MochyApp {
         // ---- sidebar -------------------------------------------------------------
         egui::Panel::left("sidebar")
             .exact_size(232.0)
-            .frame(egui::Frame::new().fill(widgets::lerp_color(bg, Color32::from_rgb(0x12, 0x12, 0x14), 0.9)).inner_margin(egui::Margin::symmetric(10, 4)))
-            .show_separator_line(false)
+            .frame(egui::Frame::new().fill(if look.black { Color32::BLACK } else { widgets::lerp_color(bg, Color32::from_rgb(0x12, 0x12, 0x14), 0.9) }).inner_margin(egui::Margin::symmetric(10, 4)))
+            .show_separator_line(look.black)
             .show(ui, |ui| {
+                if let Some((top, bottom)) = look.sidebar {
+                    // Sakura Mist: a plum gradient behind the sidebar
+                    let r = ui.max_rect().expand2(vec2(10.0, 4.0));
+                    crate::ui::looks::vertical_gradient(ui, r, top, bottom);
+                } else if look.glass {
+                    let r = ui.max_rect().expand2(vec2(10.0, 4.0));
+                    crate::ui::looks::vertical_gradient(ui, r, Color32::from_rgb(22, 24, 33), Color32::from_rgb(12, 13, 18));
+                }
                 pages::sidebar::show(ui, &mut cx, self.nav.current(), &self.data.playlists, self.logo.as_ref());
             });
 

@@ -486,6 +486,8 @@ fn customisation_page(ui: &mut Ui, s: &mut AppSettings) {
 
 /// Settings → Modules (the page lives in `crate::modules::ui`).
 fn modules_page(ui: &mut Ui, s: &mut AppSettings) {
+    // the built-in looks first (Liquid Glass, OLED Obsidian, …), then installed modules
+    crate::ui::looks::modules_section(ui, s);
     crate::modules::ui::page(ui, s);
 }
 
