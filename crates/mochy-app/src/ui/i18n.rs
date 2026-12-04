@@ -89,11 +89,27 @@ static VI: LazyLock<HashMap<&'static str, &'static str>> = LazyLock::new(|| {
         ("Videos", "Video"),
         ("Albums", "Album"),
         ("Artists", "Nghệ sĩ"),
-        ("Search songs, albums, artists, playlists", "Tìm bài hát, album, nghệ sĩ, danh sách phát"),
-        ("Searching…", "Đang tìm…"),
         ("Recent searches", "Tìm kiếm gần đây"),
         ("No results", "Không có kết quả"),
-        ("Show all songs", "Xem tất cả bài hát"),
+        // ---- search page (Android search) ----
+        ("Search for tracks, albums, lyrics…", "Tìm bài hát, album, lời bài hát…"),
+        ("Search for any tracks, albums, lyrics…", "Tìm mọi bài hát, album, lời bài hát…"),
+        ("Search history", "Lịch sử tìm kiếm"),
+        ("Your searches will show up here", "Những gì bạn tìm sẽ hiện ở đây"),
+        ("Suggestions", "Gợi ý"),
+        ("From link", "Từ liên kết"),
+        ("Top result", "Kết quả hàng đầu"),
+        ("Top Results", "Kết quả hàng đầu"),
+        ("Exact matches", "Khớp chính xác"),
+        ("Other results", "Kết quả khác"),
+        ("Offline: nothing in your library matches", "Ngoại tuyến: không có gì trong thư viện khớp"),
+        ("Remove from recent searches", "Xóa khỏi tìm kiếm gần đây"),
+        ("No results found", "Không tìm thấy kết quả"),
+        ("Music", "Nhạc"),
+        ("Video", "Video"),
+        ("Featured", "Nổi bật"),
+        ("Nothing here yet", "Chưa có gì ở đây"),
+        ("From the community", "Từ cộng đồng"),
         // ---- detail ----------------------------------------------------------
         ("Loading…", "Đang tải…"),
         ("Album", "Album"),
@@ -1812,6 +1828,16 @@ pub fn volume_tip(pct: i64) -> String {
 }
 
 /// "Go to artist: {name}"
+/// "by {name}" (search: the top result's line)
+pub fn search_by(name: &str) -> String {
+    if vi() { format!("của {name}") } else { format!("by {name}") }
+}
+
+/// The line under a mood / genre page title when there's no description.
+pub fn genre_featured_in(title: &str) -> String {
+    if vi() { format!("Danh sách phát, album và nghệ sĩ nổi bật trong {title}.") } else { format!("Featured playlists, albums and artists in {title}.") }
+}
+
 pub fn goto_artist(name: &str) -> String {
     if vi() { format!("Đến nghệ sĩ: {name}") } else { format!("Go to artist: {name}") }
 }

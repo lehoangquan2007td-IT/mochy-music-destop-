@@ -283,6 +283,9 @@ pub enum BrowseMsg {
     Collection { op: CollectionOp, result: Result<Vec<Song>, String> },
     /// A playlist's song ids, oldest-added first.
     PlaylistAdded { id: String, ids: Vec<String> },
+    // ---- search: genre pages ----
+    /// "From the community" playlists of a genre page (`key` = page key).
+    Community { key: String, cards: Vec<(mochy_core::models::Playlist, Vec<Song>)> },
 }
 
 #[derive(Default)]
@@ -303,6 +306,9 @@ pub struct BrowseState {
     /// "Date added" order of local playlists: (address of the song list it
     /// was read for, ids oldest first — `None` while loading).
     pub playlist_added: HashMap<String, (usize, Option<Arc<Vec<String>>>)>,
+    // ---- search: genre pages ----
+    /// "From the community" of genre pages, by page key (`None` while loading).
+    pub community: HashMap<String, crate::pages::search::genre::Community>,
 }
 
 // ---------------------------------------------------------------------------
@@ -469,7 +475,8 @@ impl BrowseState {
                     self.load_page("charts".into(), Route::Charts, svc);
                 }
             }
-            Route::MoodsGenres if self.moods.is_none() => self.load_moods(svc),
+            // The search page's category tiles are the moods & genres.
+            Route::MoodsGenres | Route::Search if self.moods.is_none() => self.load_moods(svc),
             Route::Charts | Route::NewReleases | Route::Browse { .. } | Route::ArtistMore { .. } => {
                 if let Some(key) = page_key(route)
                     && !self.pages.contains_key(&key)
@@ -792,7 +799,7 @@ impl BrowseState {
         Vec::new()
     }
 
-    pub fn on_msg(&mut self, ctx: &egui::Context, msg: BrowseMsg, _svc: &Services) -> Vec<Effect> {
+    pub fn on_msg(&mut self, ctx: &egui::Context, msg: BrowseMsg, svc: &Services) -> Vec<Effect> {
         match msg {
             BrowseMsg::Home { generation, result } => {
                 if generation != self.home.generation {
@@ -844,14 +851,21 @@ impl BrowseState {
                 })
             }
             BrowseMsg::Page { key, result } => {
-                let slot = self.pages.entry(key).or_insert_with(PageSlot::loading);
+                let slot = self.pages.entry(key.clone()).or_insert_with(PageSlot::loading);
                 match result {
                     Ok(p) => {
                         slot.page = p;
                         slot.status = Slot::Ready(());
+                        if crate::pages::search::genre::is_genre_key(&key) && !self.community.contains_key(&key) {
+                            self.community.insert(key.clone(), None);
+                            crate::pages::search::genre::load_community(svc, key, &slot.page);
+                        }
                     }
                     Err(e) => slot.status = Slot::Failed(e),
                 }
+            }
+            BrowseMsg::Community { key, cards } => {
+                self.community.insert(key, Some(cards));
             }
             BrowseMsg::PageSongs { key, result } => {
                 let slot = self.pages.entry(key).or_insert_with(PageSlot::loading);

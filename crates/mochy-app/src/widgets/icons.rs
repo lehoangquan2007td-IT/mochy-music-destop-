@@ -58,6 +58,11 @@ pub enum Icon {
     Info,
     /// Storage: a stack of disks.
     Storage,
+    // ---- search ----
+    /// Search history: a clock with an arrow running back.
+    History,
+    /// "Put in the field": an arrow to the top-left corner.
+    ArrowUpLeft,
 }
 
 /// Map unit coordinates (0..1) into `r`.
@@ -438,6 +443,29 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
                 painter.rect_stroke(Rect::from_min_max(p(r, 0.18, y), p(r, 0.82, y + 0.18)), cr, st, egui::StrokeKind::Middle);
                 painter.circle_filled(p(r, 0.70, y + 0.09), s * 0.035, color);
             }
+        }
+        // ---- search ----
+        Icon::History => {
+            // A clock face open at the left, where an arrow head points back.
+            let c = p(r, 0.53, 0.5);
+            let rad = s * 0.34;
+            let pts: Vec<Pos2> = (0..=28)
+                .map(|i| {
+                    let a = (200.0f32 + 300.0 * i as f32 / 28.0).to_radians();
+                    c + vec2(a.cos(), a.sin()) * rad
+                })
+                .collect();
+            let tail = pts[0];
+            line(pts);
+            seg(tail, tail + vec2(-s * 0.02, -s * 0.15));
+            seg(tail, tail + vec2(s * 0.14, -s * 0.05));
+            seg(c, c + vec2(0.0, -s * 0.18));
+            seg(c, c + vec2(s * 0.12, s * 0.08));
+        }
+        Icon::ArrowUpLeft => {
+            let a = p(r, 0.28, 0.28);
+            seg(a, p(r, 0.76, 0.76));
+            line(vec![p(r, 0.28, 0.62), a, p(r, 0.62, 0.28)]);
         }
     }
 }

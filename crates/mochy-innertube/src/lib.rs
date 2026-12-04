@@ -604,7 +604,7 @@ impl YtmClient {
             // Acting for a brand account only makes sense with the cookie.
             user.remove("onBehalfOfUser");
         }
-        let url = format!("{}/youtubei/v1/{}?prettyPrint=false", client.api_origin, endpoint);
+        let url = api_url(client.api_origin, endpoint);
         let loc = self.locale();
         let accept_lang = format!("{}-{},{};q=0.9", loc.hl, loc.gl, loc.hl);
         let mut delay = Duration::from_millis(RETRY_INITIAL_DELAY_MS);
@@ -778,7 +778,34 @@ impl YtmClient {
 /// Searches stay anonymous even when signed in, so typing in Mochy never
 /// ends up in the account's YouTube search history (the sync is read-only).
 fn endpoint_uses_login(endpoint: &str) -> bool {
-    !matches!(endpoint, "search" | "music/get_search_suggestions")
+    let path = endpoint.split_once('?').map_or(endpoint, |(p, _)| p);
+    !matches!(path, "search" | "music/get_search_suggestions")
+}
+
+/// `{origin}/youtubei/v1/{endpoint}` + `prettyPrint=false`; `endpoint` may
+/// carry its own query string (`search?ctoken=…`).
+fn api_url(origin: &str, endpoint: &str) -> String {
+    let sep = if endpoint.contains('?') { '&' } else { '?' };
+    format!("{origin}/youtubei/v1/{endpoint}{sep}prettyPrint=false")
+}
+
+/// `search` with a continuation token in the URL, the way the web client
+/// pages filtered results (`&ctoken=…&continuation=…`). Characters that
+/// would end the value early are escaped; the token's own `%xx` stay as sent.
+pub fn search_continuation_endpoint(token: &str) -> String {
+    let mut t = String::with_capacity(token.len());
+    for c in token.chars() {
+        match c {
+            '&' => t.push_str("%26"),
+            '#' => t.push_str("%23"),
+            '+' => t.push_str("%2B"),
+            ' ' => t.push_str("%20"),
+            '=' => t.push_str("%3D"),
+            '?' => t.push_str("%3F"),
+            c => t.push(c),
+        }
+    }
+    format!("search?ctoken={t}&continuation={t}&type=next")
 }
 
 /// Parse `sw.js_data` → visitor data (Kotlin `YouTube.visitorData`).
@@ -911,6 +938,41 @@ impl YtmClient {
     pub async fn search_filtered(&self, query: &str, filter_params: &str) -> YtmResult<SearchResults> {
         let json = self.remix("search", json!({ "query": query, "params": filter_params })).await?;
         Ok(parse::search_response(&json))
+    }
+
+    /// The unfiltered search page in YTM's own sections (top result card,
+    /// shelves, grouped rows) — see [`parse::search_summary`].
+    pub async fn search_summary(&self, query: &str) -> YtmResult<Vec<parse::SearchSection>> {
+        let json = self.remix("search", json!({ "query": query })).await?;
+        Ok(parse::search_summary(&json))
+    }
+
+    /// First page of a filtered search (`search_filters::*`): items in
+    /// order + the next page's token.
+    pub async fn search_page(&self, query: &str, filter_params: &str) -> YtmResult<parse::SearchPage> {
+        let json = self.remix("search", json!({ "query": query, "params": filter_params })).await?;
+        Ok(parse::search_page(&json))
+    }
+
+    /// Next page of a filtered search (token from [`Self::search_page`]).
+    /// The token goes in the URL (`ctoken` / `continuation`), as YTM's web
+    /// client sends it.
+    pub async fn search_more(&self, token: &str) -> YtmResult<parse::SearchPage> {
+        let endpoint = search_continuation_endpoint(token);
+        let json = self.remix(&endpoint, json!({})).await?;
+        Ok(parse::search_page(&json))
+    }
+
+    /// One song by video id (a pasted link): its row in the `next` panel.
+    pub async fn song(&self, video_id: &str) -> YtmResult<Song> {
+        let next = self.next_raw(Some(video_id), None, None).await?;
+        let songs = parse::songs_from_next(&next);
+        songs
+            .iter()
+            .find(|s| s.id == video_id)
+            .or(songs.first())
+            .cloned()
+            .ok_or_else(|| YtmError::Parse(format!("no song for {video_id}")))
     }
 
     /// `music/get_search_suggestions`.
@@ -1101,6 +1163,21 @@ const _: () = {
 #[cfg(test)]
 mod unit {
     use super::*;
+
+    #[test]
+    fn search_continuation_goes_in_the_url_and_stays_anonymous() {
+        let ep = search_continuation_endpoint("Eqc+DE&g#x=%3D");
+        assert_eq!(ep, "search?ctoken=Eqc%2BDE%26g%23x%3D%3D&continuation=Eqc%2BDE%26g%23x%3D%3D&type=next");
+        assert_eq!(
+            api_url("https://music.youtube.com", &ep),
+            format!("https://music.youtube.com/youtubei/v1/{ep}&prettyPrint=false")
+        );
+        assert_eq!(api_url("https://x", "browse"), "https://x/youtubei/v1/browse?prettyPrint=false");
+        // Searches never send the account cookie, paged or not.
+        assert!(!endpoint_uses_login(&ep));
+        assert!(!endpoint_uses_login("search"));
+        assert!(endpoint_uses_login("browse"));
+    }
 
     #[test]
     fn clones_share_state_and_locale_applies() {

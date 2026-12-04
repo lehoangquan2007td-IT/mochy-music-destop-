@@ -463,24 +463,51 @@ impl MochyApp {
         crate::lyrics::spawn_load(&self.svc, song, crate::lyrics::provider_order(&self.settings.lyrics));
     }
 
+    /// Search for `q` (Android `commit`): into the history, then a pasted
+    /// link plays / opens, anything else opens its results — in place of the
+    /// results shown, so back returns to the search page.
     fn submit_search(&mut self, q: String) {
-        self.search.submitted = Some(q.clone());
-        self.search.suggest_open = false;
-        self.search.results = Some(LoadState::Loading);
-        self.search.query = q.clone();
-        self.search.filter = crate::pages::search::Filter::All;
-        let q2 = q.clone();
-        let q3 = q.clone();
-        self.svc.ytm_call("search", move |c| async move { c.search_all(&q2).await }, move |result| AppMsg::Search { query: q3, result });
+        let q = q.trim().to_string();
+        if q.is_empty() {
+            return;
+        }
         let bus = self.svc.bus.clone();
+        let q_db = q.clone();
         self.svc.db.run(move |db| {
-            crate::db::log_err("add_search_history", db.add_search_history(&q));
+            crate::db::log_err("add_search_history", db.add_search_history(&q_db));
             if let Some(v) = crate::db::log_err("search_history", db.search_history(30)) {
                 bus.send(AppMsg::Library(LibraryMsg::SearchHistory(v)));
             }
         });
-        if !matches!(self.nav.current(), Route::Search) {
-            self.nav.go(Route::Search);
+        self.search.active = false;
+        use crate::pages::search::logic::Link;
+        match crate::pages::search::logic::parse_link(&q) {
+            Some(Link::Video(id)) => {
+                // What the link pointed at, when it has been fetched already.
+                let song = match &self.search.link {
+                    Some((lq, Some(e))) if *lq == q => match &e.item {
+                        mochy_core::models::ShelfItem::Song(s) => Some(s.clone()),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                let song = song.unwrap_or_else(|| {
+                    let mut s = mochy_core::models::Song::remote(id.clone(), tr("Loading…"));
+                    s.thumbnail_url = Some(format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg"));
+                    s
+                });
+                self.apply(Action::PlaySong(song));
+            }
+            Some(Link::Artist(id)) => self.apply(Action::Navigate(Route::Artist(id))),
+            Some(Link::Album(id)) => self.apply(Action::Navigate(Route::Album(id))),
+            None => {
+                let r = Route::SearchResults(q);
+                if matches!(self.nav.current(), Route::SearchResults(_)) {
+                    self.nav.replace(r);
+                } else {
+                    self.nav.go(r);
+                }
+            }
         }
     }
 
@@ -516,13 +543,7 @@ impl MochyApp {
                 }
                 self.ytm_status = Some(r);
             }
-            AppMsg::Suggestions { query, items } => {
-                if query == self.search.query.trim() {
-                    self.search.suggestions_for = query;
-                    self.search.suggestions = items;
-                }
-            }
-            AppMsg::Search { query, result } => self.search.set_results(&query, result),
+            AppMsg::SearchPage(m) => self.search.on_msg(m),
             AppMsg::Album { id, result } => {
                 let r = result.map(|(al, mut songs)| {
                     for s in &mut songs {
@@ -667,6 +688,13 @@ impl MochyApp {
     fn apply(&mut self, a: Action) {
         match a {
             Action::Navigate(r) => {
+                // Clicking Search while it is open puts the cursor in the field
+                // (Android: a second tap on the Search tab).
+                if r == Route::Search && matches!(self.nav.current(), Route::Search) {
+                    self.search.focus_request = true;
+                    self.search.active = true;
+                    return;
+                }
                 if matches!(r, Route::Library(_)) {
                     self.refresh_library();
                 }
@@ -1169,6 +1197,7 @@ impl MochyApp {
                     self.np_open = false;
                     self.nav.go(Route::Search);
                     self.search.focus_request = true;
+                    self.search.active = true;
                 }
                 1 => self.player.next(),
                 2 => self.player.prev(),
@@ -1493,7 +1522,7 @@ impl MochyApp {
 
         // ---- main content -----------------------------------------------------------
         let mut lib_ev = None;
-        let mut search_ev = None;
+        let mut search_ev = Vec::new();
         let mut settings_ev = Vec::new();
         let mut detail_ev = None;
         let mut home_retry = false;
@@ -1537,6 +1566,8 @@ impl MochyApp {
                 let key = match &route {
                     // On a wide window the settings list stays put; its pane animates the page change.
                     Route::Settings | Route::SettingsPage(_) if wide_settings => "settings".to_owned(),
+                    // Same for the search pane: the tiles / results beside it slide on their own.
+                    Route::Search | Route::SearchResults(_) if pages::search::is_wide(area.width()) => "search".to_owned(),
                     // Library tabs fade (the page itself stays).
                     Route::Library(_) => "library".to_owned(),
                     r => format!("{r:?}"),
@@ -1575,15 +1606,39 @@ impl MochyApp {
                     );
                     return;
                 }
-                egui::ScrollArea::vertical().id_salt(("page", format!("{route:?}"))).auto_shrink([false, false]).show(ui, |ui| {
+                // Search lays out its own scrolling too (the title collapses into the field).
+                if matches!(route, Route::Search | Route::SearchResults(_)) {
+                    let env = pages::search::Env {
+                        history: &self.data.search_history,
+                        library: pages::search::Library {
+                            // Library lists for the offline search (local files first).
+                            songs: [&self.data.local, &self.browse.lib.songs, &self.data.liked],
+                            albums: &self.browse.lib.albums,
+                            artists: &self.browse.lib.artists,
+                            playlists: &self.data.playlists,
+                        },
+                        moods: self.browse.moods.as_ref(),
+                        bg,
+                        speed: self.settings.appearance.animation_speed,
+                        results_for: match &route {
+                            Route::SearchResults(q) => Some(q.as_str()),
+                            _ => None,
+                        },
+                    };
+                    search_ev = pages::search::show(ui, &mut cx, &mut self.search, &env);
+                    return;
+                }
+                let mut page_scroll = egui::ScrollArea::vertical().id_salt(("page", format!("{route:?}"))).auto_shrink([false, false]);
+                // Screenshot runs may ask for a scrolled page (`search_shot_setup`).
+                let shot_scroll = f32::from_bits(crate::pages::search::SHOT_SCROLL.load(Ordering::Relaxed));
+                if self.shots.is_some() && shot_scroll > 0.0 {
+                    page_scroll = page_scroll.vertical_scroll_offset(shot_scroll);
+                }
+                page_scroll.show(ui, |ui| {
                     ui.set_max_width(ui.available_width() - 8.0);
                     match &route {
                         Route::Home => home_retry = pages::home::show(ui, &mut cx, &self.data, &self.browse, &now, grad),
-                        Route::Search => {
-                            // Library lists for the offline search (local files first).
-                            let library = [&self.data.local, &self.browse.lib.songs, &self.data.liked];
-                            search_ev = pages::search::show(ui, &mut cx, &mut self.search, &self.data.search_history, &library);
-                        }
+                        Route::Search | Route::SearchResults(_) => {}
                         Route::Library(tab) => lib_ev = pages::library::show(ui, &mut cx, *tab, &self.data, &self.lib, &mut self.browse),
                         Route::LocalPlaylist(id) => {
                             let pl = self.data.playlists.iter().find(|p| p.id == *id);
@@ -1640,13 +1695,23 @@ impl MochyApp {
                 _ => {}
             }
         }
-        match search_ev {
-            Some(SearchEvent::Submit(q)) => self.submit_search(q),
-            Some(SearchEvent::ClearSuggestions) => {
-                self.search.suggestions.clear();
-                self.search.suggestions_for.clear();
+        for e in search_ev {
+            match e {
+                SearchEvent::Submit(q) => self.submit_search(q),
+                SearchEvent::DeleteHistory(q) => {
+                    self.data.search_history.retain(|h| *h != q);
+                    self.svc.db.run(move |db| {
+                        crate::db::log_err("remove_search_history", db.remove_search_history(&q));
+                    });
+                }
+                SearchEvent::Back => {
+                    if matches!(self.nav.previous(), Some(Route::Search)) {
+                        self.nav.back();
+                    } else {
+                        self.nav.go(Route::Search);
+                    }
+                }
             }
-            None => {}
         }
         match lib_ev {
             Some(LibEvent::AddFolder) => self.pick_folder(),
@@ -1750,15 +1815,11 @@ impl eframe::App for MochyApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
         // --- end backups ---
-        if let Some(q) = self.search.due_suggestions() {
-            let q2 = q.clone();
-            self.svc.ytm_call("suggestions", move |c| async move { c.suggestions(&q2).await }, move |r| AppMsg::Suggestions {
-                query: q,
-                items: r.unwrap_or_default(),
-            });
-        } else if self.search.edited_at.is_some() {
-            ctx.request_repaint_after(crate::pages::search::SUGGEST_DEBOUNCE);
-        }
+        let results_for = match self.nav.current() {
+            Route::SearchResults(q) => Some(q.clone()),
+            _ => None,
+        };
+        crate::pages::search::tick(ctx, &mut self.search, &self.svc, results_for.as_deref());
         self.settings_housekeeping(ctx);
         // "Made for you" mixes: load the cache, regenerate when stale.
         crate::taste::mixes::tick(&self.svc);
@@ -1925,9 +1986,22 @@ impl MochyApp {
     fn run_shots(&mut self, ctx: &egui::Context) {
         let Some(sr) = self.shots.as_mut() else { return };
         // (name, route, seconds to wait before the shot — Home waits for network/art)
-        let steps: [(&str, Route, f32); 22] = [
+        let genre = Route::Browse { id: "FEmusic_moods_and_genres_category".into(), params: Some("ggMPOg1uX1JOQWZFeDByc2Jm".into()) };
+        let results = Route::SearchResults("imagine dragons".into());
+        let steps: Vec<(&str, Route, f32)> = vec![
             ("home", Route::Home, 12.0),
-            ("search", Route::Search, 3.0),
+            ("search", Route::Search, 10.0),
+            // ---- search page states (debug set-up below) ----
+            ("search_history", Route::Search, 3.0),
+            ("search_typing", Route::Search, 6.0),
+            ("search_results", results.clone(), 9.0),
+            ("search_filter", results.clone(), 7.0),
+            ("search_genre", genre.clone(), 10.0),
+            ("search_genre_community", genre.clone(), 4.0),
+            ("search_narrow", Route::Search, 4.0),
+            ("search_typing_narrow", Route::Search, 6.0),
+            ("search_results_narrow", results.clone(), 6.0),
+            ("search_scrolled_narrow", results.clone(), 4.0),
             ("library", Route::Library(LibTab::History), 3.0),
             ("audio_lab", Route::AudioLab, 3.0),
             ("settings", Route::Settings, 3.0),
@@ -1936,7 +2010,7 @@ impl MochyApp {
             ("explore", Route::Explore, 8.0),
             ("moods", Route::MoodsGenres, 5.0),
             ("charts", Route::Charts, 6.0),
-            ("mood_page", Route::Browse { id: "FEmusic_moods_and_genres_category".into(), params: Some("ggMPOg1uX1JOQWZFeDByc2Jm".into()) }, 7.0),
+            ("mood_page", genre, 7.0),
             ("lib_songs", Route::Library(LibTab::Songs), 3.0),
             ("lib_albums", Route::Library(LibTab::Albums), 3.0),
             ("lib_artists", Route::Library(LibTab::Artists), 3.0),
@@ -1983,6 +2057,7 @@ impl MochyApp {
         if self.nav.current() != &route {
             self.nav.go(route);
         }
+        search_shot_setup(ctx, name, &mut self.search, &mut self.data);
         if name == "recap" && self.browse.stats.recap.is_none() {
             self.browse.stats.recap = Some(crate::browse::RecapUi { page: 1, page_started: Instant::now() });
         }
@@ -2005,6 +2080,63 @@ impl MochyApp {
             sr.taken = false;
             sr.started = std::time::Instant::now();
         }
+    }
+}
+
+// ---- search: screenshot set-up (debug runs with `MOCHY_SHOTS`) ----
+/// Put the search page in the state a shot shows: typing view with
+/// history / a typed query, a filter picked, a narrow window, scrolled.
+fn search_shot_setup(ctx: &egui::Context, name: &str, st: &mut SearchState, data: &mut pages::Data) {
+    {
+        if !name.starts_with("search") {
+            return;
+        }
+        // Narrow shots use the smallest window (phone layout), the rest the default one.
+        let want_w = if name.ends_with("_narrow") { 920.0 } else { 1280.0 };
+        let w = ctx.input(|i| i.viewport().inner_rect.map_or(0.0, |r| r.width()));
+        if (w - want_w).abs() > 2.0 {
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(vec2(want_w, 820.0)));
+        }
+        match name {
+            "search_history" => {
+                if data.search_history.is_empty() {
+                    data.search_history = ["sơn tùng m-tp", "imagine dragons", "lofi chill", "đen vâu"].iter().map(|s| s.to_string()).collect();
+                }
+                if st.recent.items.is_empty() {
+                    use crate::pages::search::logic::{Entry, RecentSearch};
+                    use mochy_core::models::{Artist, ShelfItem, Song};
+                    let mut song = Song::remote("Kx7B-XvmFtE", "Believer");
+                    song.artists = vec![mochy_core::models::ArtistRef::new("Imagine Dragons")];
+                    song.thumbnail_url = Some("https://i.ytimg.com/vi/Kx7B-XvmFtE/hqdefault.jpg".into());
+                    let artist = Artist { id: "UC0aXrjVxG5pZr99v77wZdPQ".into(), name: "Imagine Dragons".into(), ..Default::default() };
+                    st.recent.add(RecentSearch::from_entry(&Entry::new(ShelfItem::Artist(artist), None)));
+                    st.recent.add(RecentSearch::from_entry(&Entry::new(ShelfItem::Song(song), None)));
+                }
+                st.active = true;
+                st.query.clear();
+            }
+            "search_typing" | "search_typing_narrow" => {
+                st.active = true;
+                if st.query != "son tung" {
+                    st.query = "son tung".into();
+                    st.edited();
+                }
+            }
+            "search_filter" => st.filter = crate::pages::search::Filter::Music,
+            "search_results" | "search_results_narrow" => st.filter = crate::pages::search::Filter::All,
+            "search_narrow" => {
+                st.active = false;
+                st.query.clear();
+            }
+            _ => {}
+        }
+        // Scroll the results so the title has collapsed into the field.
+        let scroll: f32 = match name {
+            "search_scrolled_narrow" => 260.0,
+            "search_genre_community" => 420.0,
+            _ => 0.0,
+        };
+        crate::pages::search::SHOT_SCROLL.store(scroll.to_bits(), std::sync::atomic::Ordering::Relaxed);
     }
 }
 

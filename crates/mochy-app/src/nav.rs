@@ -75,6 +75,8 @@ impl SettingsPage {
 pub enum Route {
     Home,
     Search,
+    /// Results of a search (Android `search/{query}`).
+    SearchResults(String),
     Library(LibTab),
     LocalPlaylist(String),
     Album(String),
@@ -110,7 +112,7 @@ impl Route {
     pub fn section(&self) -> u8 {
         match self {
             Route::Home | Route::Album(_) | Route::Artist(_) | Route::Playlist(_) | Route::ArtistMore { .. } | Route::HomeSection(_) => 0,
-            Route::Search => 1,
+            Route::Search | Route::SearchResults(_) => 1,
             Route::Library(_) | Route::LocalPlaylist(_) | Route::LibraryArtist(_) | Route::LibraryAlbum(_) => 2,
             Route::AudioLab => 3,
             Route::Settings | Route::SettingsPage(_) => 4,

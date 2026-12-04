@@ -5,7 +5,7 @@ use std::future::Future;
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, OnceLock};
 
-use mochy_core::models::{Album, Artist, Playlist, SearchResults, Shelf, Song};
+use mochy_core::models::{Album, Artist, Playlist, Shelf, Song};
 use mochy_innertube::{StreamResult, YtmClient, YtmResult};
 
 use crate::db::DbWorker;
@@ -17,8 +17,8 @@ pub enum AppMsg {
     Engine(mochy_audio::Event),
     /// Result of initialising the YTM client (first network contact).
     YtmReady(Result<(), String>),
-    Suggestions { query: String, items: Vec<String> },
-    Search { query: String, result: Result<SearchResults, String> },
+    /// Search page jobs (suggestions, results, filter pages, tile covers).
+    SearchPage(crate::pages::search::SearchMsg),
     Album { id: String, result: Result<(Album, Vec<Song>), String> },
     Artist { id: String, result: Result<(Artist, Vec<Shelf>), String> },
     Playlist { id: String, result: Result<(Playlist, Vec<Song>), String> },
