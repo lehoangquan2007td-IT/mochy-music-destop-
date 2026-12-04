@@ -63,6 +63,16 @@ pub fn set_query(ctx: &egui::Context, q: &str) {
     });
 }
 
+/// A query is typed (the settings show search results).
+pub fn active(ctx: &egui::Context) -> bool {
+    ctx.data_mut(|d| !d.get_temp_mut_or_default::<SearchState>(state_id()).words.is_empty())
+}
+
+/// Groups shown so far on this pass (a page can tell whether any of its own matched).
+pub fn shown_now(ctx: &egui::Context) -> usize {
+    ctx.data_mut(|d| d.get_temp_mut_or_default::<SearchState>(state_id()).shown_now)
+}
+
 /// Lower-case, Vietnamese diacritics removed (`Lời bài hát` → `loi bai hat`).
 pub fn fold(s: &str) -> String {
     const GROUPS: [(&str, char); 7] = [

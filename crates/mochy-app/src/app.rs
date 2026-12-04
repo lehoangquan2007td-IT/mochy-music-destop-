@@ -103,6 +103,11 @@ pub struct MochyApp {
     np_open: bool,
     /// Slide of the Now Playing sheet (spring, 0 hidden … 1 open).
     np_sheet: crate::ui::sheet::Sheet,
+    /// Page transitions of the main content / the settings pane (ui/motion.rs).
+    page_motion: crate::ui::motion::Motion,
+    settings_pane: crate::ui::motion::Motion,
+    /// The route and history position last drawn (to tell forward from back).
+    last_page: Option<(Route, usize)>,
     np_tab: SideTab,
     side_panel: Option<SideTab>,
     lyrics: LyricsState,
@@ -270,6 +275,9 @@ impl MochyApp {
             np: NpUi::default(),
             np_open: false,
             np_sheet: Default::default(),
+            page_motion: Default::default(),
+            settings_pane: Default::default(),
+            last_page: None,
             np_tab: SideTab::Lyrics,
             side_panel: None,
             lyrics: LyricsState::Idle,
@@ -678,7 +686,8 @@ impl MochyApp {
                     }
                     _ => {}
                 }
-                if matches!((self.nav.current(), &r), (Route::Library(_), Route::Library(_))) {
+                // A settings category opens in place of the one open, so back goes to the list (Android `openSettingsPage`).
+                if matches!((self.nav.current(), &r), (Route::Library(_), Route::Library(_)) | (Route::SettingsPage(_), Route::SettingsPage(_))) {
                     self.nav.replace(r);
                 } else {
                     self.nav.go(r);
@@ -1521,6 +1530,50 @@ impl MochyApp {
                 });
                 ui.add_space(6.0);
                 let route = self.nav.current().clone();
+                // ---- page motion (Android NavHost transitions, ui/motion.rs) ----
+                let area = ui.available_rect_before_wrap();
+                let wide_settings = pages::settings::is_wide(area.width());
+                let key = match &route {
+                    // On a wide window the settings list stays put; its pane animates the page change.
+                    Route::Settings | Route::SettingsPage(_) if wide_settings => "settings".to_owned(),
+                    // Library tabs fade (the page itself stays).
+                    Route::Library(_) => "library".to_owned(),
+                    r => format!("{r:?}"),
+                };
+                let pos = self.nav.pos();
+                let last = self.last_page.replace((route.clone(), pos));
+                self.page_motion.track(ui.ctx(), &key, || last.clone().map(|(from, from_pos)| page_kind(&from, from_pos, &route, pos)));
+                if let Some((from, _)) = &last
+                    && matches!(from, Route::Library(_))
+                    && matches!(route, Route::Library(_))
+                    && *from != route
+                {
+                    self.page_motion.restart(ui.ctx(), crate::ui::motion::Kind::Fade);
+                }
+                let frame = self.page_motion.frame(ui.ctx(), area.width(), self.settings.appearance.animation_speed);
+                let settings_page = match &route {
+                    Route::Settings => Some(None),
+                    Route::SettingsPage(p) => Some(Some(*p)),
+                    _ => None,
+                };
+                crate::ui::motion::apply(ui, area.expand2(vec2(28.0, 0.0)), frame, |ui| {
+                if let Some(page) = settings_page {
+                    // Settings lay out their own scrolling (list + page side by side on a wide window).
+                    settings_ev = pages::settings::show(
+                        ui,
+                        &mut self.settings,
+                        SettingsCtx {
+                            devices: self.devices.as_ref(),
+                            log_file: self.log_file.as_ref(),
+                            ytm_status: self.ytm_status.as_ref(),
+                            db_error: self.db_error.as_ref(),
+                            checking_updates: matches!(self.update_state, crate::updater::UpdateState::Checking),
+                        },
+                        page,
+                        &mut self.settings_pane,
+                    );
+                    return;
+                }
                 egui::ScrollArea::vertical().id_salt(("page", format!("{route:?}"))).auto_shrink([false, false]).show(ui, |ui| {
                     ui.set_max_width(ui.available_width() - 8.0);
                     match &route {
@@ -1548,19 +1601,7 @@ impl MochyApp {
                                 crate::ui::pace::animate_after(ui.ctx(), Duration::from_millis(33));
                             }
                         }
-                        Route::Settings => {
-                            settings_ev = pages::settings::show(
-                                ui,
-                                &mut self.settings,
-                                SettingsCtx {
-                                    devices: self.devices.as_ref(),
-                                    log_file: self.log_file.as_ref(),
-                                    ytm_status: self.ytm_status.as_ref(),
-                                    db_error: self.db_error.as_ref(),
-                                    checking_updates: matches!(self.update_state, crate::updater::UpdateState::Checking),
-                                },
-                            );
-                        }
+                        Route::Settings | Route::SettingsPage(_) => {}
                         // ---- library/explore/stats ----
                         Route::Explore => pages::explore::explore(ui, &mut cx, &self.browse),
                         Route::MoodsGenres => pages::explore::moods(ui, &mut cx, &self.browse),
@@ -1573,6 +1614,7 @@ impl MochyApp {
                         Route::Stats => pages::stats::show(ui, &mut cx, &mut self.browse),
                         Route::Taste => pages::taste::show(ui, &mut cx, &self.browse),
                     }
+                });
                 });
             });
 
@@ -1624,6 +1666,14 @@ impl MochyApp {
                 SettingsEvent::ClearArtCache => self.clear_art_cache(),
                 SettingsEvent::OpenDir(p) => open_dir(&p),
                 SettingsEvent::CheckUpdates => self.check_updates(true),
+                SettingsEvent::Navigate(r) => self.apply(Action::Navigate(r)),
+                SettingsEvent::BackToList => {
+                    if matches!(self.nav.previous(), Some(Route::Settings)) {
+                        self.nav.back();
+                    } else {
+                        self.nav.go(Route::Settings);
+                    }
+                }
             }
         }
     }
@@ -1874,7 +1924,7 @@ impl MochyApp {
     fn run_shots(&mut self, ctx: &egui::Context) {
         let Some(sr) = self.shots.as_mut() else { return };
         // (name, route, seconds to wait before the shot — Home waits for network/art)
-        let steps: [(&str, Route, f32); 17] = [
+        let steps: [(&str, Route, f32); 20] = [
             ("home", Route::Home, 12.0),
             ("search", Route::Search, 3.0),
             ("library", Route::Library(LibTab::History), 3.0),
@@ -1893,6 +1943,10 @@ impl MochyApp {
             ("stats", Route::Stats, 4.0),
             ("recap", Route::Stats, 3.0),
             ("taste", Route::Taste, 4.0),
+            // ---- settings hub ----
+            ("settings_playback", Route::SettingsPage(crate::nav::SettingsPage::Playback), 3.0),
+            ("settings_now_playing", Route::SettingsPage(crate::nav::SettingsPage::NowPlaying), 3.0),
+            ("settings_customisation", Route::SettingsPage(crate::nav::SettingsPage::Customisation), 3.0),
         ];
         ctx.request_repaint_after(Duration::from_millis(100));
         // `MOCHY_SHOTS_ONLY=now_playing,settings`: just those shots.
@@ -2101,4 +2155,40 @@ impl MochyApp {
             }
         }
     }
+}
+
+/// How the page change `from` (at history position `from_pos`) → `to` moves,
+/// like the Android app: covers grow in / the page under them comes back
+/// forward, other pages slide by the sidebar order (or history direction).
+fn page_kind(from: &Route, from_pos: usize, to: &Route, to_pos: usize) -> crate::ui::motion::Kind {
+    use crate::ui::motion::Kind;
+    fn cover(r: &Route) -> bool {
+        matches!(r, Route::Album(_) | Route::Artist(_) | Route::Playlist(_) | Route::LocalPlaylist(_) | Route::LibraryAlbum(_) | Route::LibraryArtist(_))
+    }
+    // Sidebar order: Home, Explore, Search, Library, Stats, Your taste, Audio Lab, Settings.
+    fn order(r: &Route) -> i32 {
+        match r.section() {
+            0 => 0,
+            5 => 1,
+            1 => 2,
+            2 => 3,
+            6 => 4,
+            7 => 5,
+            3 => 6,
+            _ => 7,
+        }
+    }
+    let back = to_pos < from_pos;
+    if back && cover(from) {
+        return Kind::CoverReturn;
+    }
+    if !back && cover(to) {
+        return Kind::CoverOpen;
+    }
+    let (a, b) = (order(from), order(to));
+    if a != b && to_pos == from_pos + 1 {
+        // A sidebar jump slides the way the sidebar goes.
+        return Kind::Slide { dir: if b > a { 1.0 } else { -1.0 } };
+    }
+    Kind::Slide { dir: if back { -1.0 } else { 1.0 } }
 }

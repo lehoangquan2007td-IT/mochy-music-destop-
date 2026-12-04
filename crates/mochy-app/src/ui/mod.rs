@@ -18,3 +18,6 @@ pub mod sheet;
 pub mod update_modal;
 // ---- floating desktop lyrics ----
 pub mod floating_lyrics;
+// ---- settings hub: page motion + Android-style controls ----
+pub mod controls;
+pub mod motion;
