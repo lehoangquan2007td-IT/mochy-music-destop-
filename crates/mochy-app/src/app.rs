@@ -164,6 +164,8 @@ pub struct MochyApp {
     floating: crate::ui::floating_lyrics::FloatingLyrics,
     // --- Mix It (custom playlist transitions) ---
     mixit: crate::mixit::ui::MixItUi,
+    // --- profiles: the Mochy page, profile page, sheets, "who's listening?" ---
+    profile: crate::profile::ProfileUi,
 }
 
 impl MochyApp {
@@ -318,7 +320,8 @@ impl MochyApp {
             update_check_manual: false,
             floating: Default::default(),
             mixit: crate::mixit::ui::MixItUi::new(Some(svc.clone())),
-            shots: std::env::var_os("MOCHY_SHOTS").map(|d| ShotRunner { dir: d.into(), started: std::time::Instant::now(), step: 0, taken: false, video_started: false }),
+            profile: crate::profile::ProfileUi::new(svc.clone()),
+            shots: std::env::var_os("MOCHY_SHOTS").map(|d| ShotRunner { dir: d.into(), started: std::time::Instant::now(), step: 0, taken: false, video_started: false, prep: None, prepped: None }),
             svc,
             browse: Default::default(),
         };
@@ -506,6 +509,7 @@ impl MochyApp {
                 if matches!(ev, mochy_audio::Event::Finished | mochy_audio::Event::NextStarted { .. }) {
                     // History changed.
                     self.browse.mark_stale();
+                    self.profile.plays_changed();
                     self.refresh_library_soon();
                 }
                 self.player.on_engine(ev);
@@ -693,7 +697,12 @@ impl MochyApp {
                     self.nav.go(r);
                 }
             }
-            Action::Back => self.nav.back(),
+            Action::Back => {
+                // the profile screens close their sheet / page / pulled header first
+                if !self.profile.back(matches!(self.nav.current(), Route::Mochy)) {
+                    self.nav.back();
+                }
+            }
             Action::Forward => self.nav.forward(),
             Action::PlayList { songs, start, shuffle } => {
                 // Mix It: a queue started from a local playlist page follows that playlist's transitions
@@ -1115,6 +1124,10 @@ impl MochyApp {
     // ---------------------------------------------------------------------
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
+        // "who's listening?" covers the app: nothing behind it reacts
+        if self.profile.blocking() {
+            return;
+        }
         let typing = ctx.egui_wants_keyboard_input();
         let mut acts = Vec::new();
         ctx.input_mut(|i| {
@@ -1180,11 +1193,16 @@ impl MochyApp {
                 8 => {
                     if self.np_open {
                         self.np_open = false;
+                    } else if self.profile.back(matches!(self.nav.current(), Route::Mochy)) {
                     } else if self.side_panel.is_some() {
                         self.side_panel = None;
                     }
                 }
-                9 => self.nav.back(),
+                9 => {
+                    if !self.profile.back(matches!(self.nav.current(), Route::Mochy)) {
+                        self.nav.back();
+                    }
+                }
                 10 => self.nav.forward(),
                 _ => {}
             }
@@ -1523,9 +1541,12 @@ impl MochyApp {
                         ui.add_space(12.0);
                         ui.label(RichText::new(format!("Offline: {}", short(e, 80))).size(12.0).color(Color32::from_rgb(0xFF, 0x9A, 0x9A)));
                     }
-                    // Top-right corner: the YouTube account button.
+                    // Top-right corner: the profile avatar (the Mochy page, like
+                    // Android) and, beside it, the YouTube account button.
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.add_space(8.0);
+                        crate::profile::avatar_button(ui, &mut cx, 32.0);
+                        ui.add_space(10.0);
                         crate::account::corner_button(ui, &mut cx);
                     });
                 });
@@ -1558,6 +1579,18 @@ impl MochyApp {
                     _ => None,
                 };
                 crate::ui::motion::apply(ui, area.expand2(vec2(28.0, 0.0)), frame, |ui| {
+                if route == Route::Mochy {
+                    // The Mochy page lays out its own scrolling (pull-down header, profile page).
+                    let update = match &self.update_state {
+                        crate::updater::UpdateState::Available(i) | crate::updater::UpdateState::Downloading { info: i, .. } => {
+                            Some(format!("{} {}", tr("Version available:"), i.version))
+                        }
+                        _ => None,
+                    };
+                    let args = crate::profile::PageArgs { history: &self.data.history, playlists: &self.data.playlists, liked_count: self.data.liked.len(), update };
+                    self.profile.show_page(ui, &mut cx, &args);
+                    return;
+                }
                 if let Some(page) = settings_page {
                     // Settings lay out their own scrolling (list + page side by side on a wide window).
                     settings_ev = pages::settings::show(
@@ -1602,7 +1635,7 @@ impl MochyApp {
                                 crate::ui::pace::animate_after(ui.ctx(), Duration::from_millis(33));
                             }
                         }
-                        Route::Settings | Route::SettingsPage(_) => {}
+                        Route::Settings | Route::SettingsPage(_) | Route::Mochy => {}
                         // ---- library/explore/stats ----
                         Route::Explore => pages::explore::explore(ui, &mut cx, &self.browse),
                         Route::MoodsGenres => pages::explore::moods(ui, &mut cx, &self.browse),
@@ -1786,6 +1819,7 @@ impl eframe::App for MochyApp {
         // (`RequestPaintWhileHidden` in `logic`), so skip the whole app UI.
         let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
         if self.hidden_to_tray || minimized {
+            self.profile.frame(&ctx, false, self.settings.appearance.animation_speed);
             self.floating_lyrics_frame(&ctx);
             self.apply_actions();
             return;
@@ -1799,7 +1833,9 @@ impl eframe::App for MochyApp {
         self.theme_housekeeping(&ctx);
         crate::ui::fonts::sync(&ctx, &mut self.settings.fonts); // UI agent: custom fonts
         crate::ui::transitions_ui::set_snapshot(self.player.transition_snapshot(&self.settings));
+        self.profile.frame(&ctx, true, self.settings.appearance.animation_speed);
         self.draw(ui);
+        self.profile_overlays(&ctx);
         self.handle_dialog(&ctx);
         self.handle_update_modal(&ctx);
         // Mix It: the transition editor window and what it asks for.
@@ -1862,6 +1898,8 @@ impl eframe::App for MochyApp {
         // --- backups: relaunch after "Restart now" (the restore is applied at startup) ---
         crate::backup::on_exit();
         // --- end backups ---
+        // --- profiles: relaunch as the profile that was switched to ---
+        crate::profile::on_exit();
 
     }
 }
@@ -1919,13 +1957,20 @@ struct ShotRunner {
     taken: bool,
     /// `MOCHY_SHOTS_VIDEO` was started (once, even over a restored queue).
     video_started: bool,
+    /// A profile-screen state to set up for the current shot (applied next frame).
+    prep: Option<String>,
+    prepped: Option<usize>,
 }
 
 impl MochyApp {
     fn run_shots(&mut self, ctx: &egui::Context) {
+        // profile screens: the state a shot needs (see `ProfileUi::debug_shot`)
+        if let Some(name) = self.shots.as_mut().and_then(|s| s.prep.take()) {
+            self.profile.debug_shot(&name);
+        }
         let Some(sr) = self.shots.as_mut() else { return };
         // (name, route, seconds to wait before the shot — Home waits for network/art)
-        let steps: [(&str, Route, f32); 22] = [
+        let steps: &[(&str, Route, f32)] = &[
             ("home", Route::Home, 12.0),
             ("search", Route::Search, 3.0),
             ("library", Route::Library(LibTab::History), 3.0),
@@ -1952,6 +1997,19 @@ impl MochyApp {
             ("playlist", Route::Playlist("VLPLtJCksbabIPyfutcI3Kx9mg6h87p2DXzE".into()), 9.0),
             // modules: `MOCHY_SHOTS_MODULE_ZIPS` / `MOCHY_SHOTS_MODULE` (see modules/mod.rs)
             ("settings_modules", Route::SettingsPage(crate::nav::SettingsPage::Modules), 3.0),
+            // ---- profiles: the Mochy page, the profile page and its morph, the sheets, the picker ----
+            ("mochy", Route::Mochy, 4.0),
+            ("mochy_expanded", Route::Mochy, 4.0),
+            ("mochy_invalid", Route::Mochy, 3.0),
+            ("profile_morph", Route::Mochy, 3.0),
+            ("profile_page", Route::Mochy, 4.0),
+            ("edit_profile", Route::Mochy, 3.0),
+            ("profiles_sheet", Route::Mochy, 3.0),
+            ("passcode", Route::Mochy, 3.0),
+            ("create_profile", Route::Mochy, 3.0),
+            ("devs", Route::Mochy, 3.0),
+            ("whos_listening", Route::Mochy, 4.0),
+            ("whos_unlock", Route::Mochy, 4.0),
         ];
         ctx.request_repaint_after(Duration::from_millis(100));
         // `MOCHY_SHOTS_ONLY=now_playing,settings`: just those shots.
@@ -1967,6 +2025,10 @@ impl MochyApp {
             return;
         }
         let (name, route, wait) = steps[sr.step].clone();
+        if sr.prepped != Some(sr.step) {
+            sr.prepped = Some(sr.step);
+            sr.prep = Some(name.to_string());
+        }
         self.np_open = name == "now_playing";
         if self.np_open {
             self.np_tab = SideTab::Lyrics;
@@ -2196,4 +2258,42 @@ fn page_kind(from: &Route, from_pos: usize, to: &Route, to_pos: usize) -> crate:
         return Kind::Slide { dir: if b > a { 1.0 } else { -1.0 } };
     }
     Kind::Slide { dir: if back { -1.0 } else { 1.0 } }
+}
+
+// ---- profiles ----
+impl MochyApp {
+    /// The profile sheets and "who's listening?" over the whole window, then
+    /// what the profile screens asked for this frame.
+    fn profile_overlays(&mut self, ctx: &egui::Context) {
+        let current = self.player.current().map(|s| s.id.clone());
+        let mut cx = Ctx {
+            images: &mut self.images,
+            actions: &mut self.actions,
+            liked: &self.data.liked_ids,
+            playlists: &self.data.playlists,
+            accent: self.accent,
+            radius: self.settings.appearance.thumbnail_corner_radius,
+            current_id: current.as_deref(),
+            playing: self.player.is_playing(),
+        };
+        self.profile.show_overlays(ctx, &mut cx);
+        for e in self.profile.take_events() {
+            use crate::profile::ProfileEvent;
+            match e {
+                ProfileEvent::Navigate(r) => self.apply(Action::Navigate(r)),
+                ProfileEvent::OpenRecap { previous_month } => {
+                    self.browse.set_stats_period(mochy_storage::StatsPeriod::Month, u32::from(previous_month));
+                    self.browse.stats.recap = Some(crate::browse::RecapUi { page: 0, page_started: Instant::now() });
+                    self.apply(Action::Navigate(Route::Stats));
+                }
+                ProfileEvent::CheckUpdates => self.check_updates(true),
+                ProfileEvent::ShowUpdate => self.update_modal_open = true,
+                ProfileEvent::Restart => {
+                    self.quitting = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+                ProfileEvent::Toast(t) => self.toast(t),
+            }
+        }
+    }
 }

@@ -145,6 +145,14 @@ pub fn signed_in() -> bool {
     shared().and_then(|sh| sh.view.lock().ok().map(|v| matches!(v.status, Status::SignedIn))).unwrap_or(false)
 }
 
+/// The signed-in YouTube account's name (the profile greeting falls back to
+/// it when the profile has no name of its own, like Android).
+pub fn account_name() -> Option<String> {
+    let sh = shared()?;
+    let v = sh.view.lock().ok()?;
+    (matches!(v.status, Status::SignedIn | Status::Expired) && !v.account.name.trim().is_empty()).then(|| v.account.name.trim().to_string())
+}
+
 /// Extra Home shelves, `None` when signed out.
 pub fn home_extras() -> Option<Arc<HomeExtras>> {
     let sh = shared()?;

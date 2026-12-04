@@ -103,6 +103,10 @@ pub enum Route {
     // ---- taste (page) ----
     /// "Your taste" profile page.
     Taste,
+    // ---- profile ----
+    /// The Mochy page (Android `ProfileScreen`): the profile ID card, the
+    /// profile page opening out of it, listening time, about, settings.
+    Mochy,
 }
 
 impl Route {
@@ -117,6 +121,7 @@ impl Route {
             Route::Explore | Route::MoodsGenres | Route::Charts | Route::NewReleases | Route::Browse { .. } => 5,
             Route::Stats => 6,
             Route::Taste => 7,
+            Route::Mochy => 8,
         }
     }
 }

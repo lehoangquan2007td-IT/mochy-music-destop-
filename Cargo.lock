@@ -3143,10 +3143,12 @@ name = "mochy-storage"
 version = "1.0.0"
 dependencies = [
  "dirs",
+ "getrandom 0.3.4",
  "mochy-core",
  "rusqlite",
  "serde",
  "serde_json",
+ "sha2",
  "thiserror 2.0.21",
  "windows-sys 0.61.2",
 ]
