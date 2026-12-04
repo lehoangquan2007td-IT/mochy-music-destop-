@@ -484,11 +484,9 @@ fn customisation_page(ui: &mut Ui, s: &mut AppSettings) {
     crate::ui::customisation::page(ui, s);
 }
 
-/// Settings → Modules.
-fn modules_page(ui: &mut Ui, _s: &mut AppSettings) {
-    group(ui, tr("Modules"), |ui| {
-        hint(ui, tr("Modules add song sources, lyrics, audio effects and looks to Mochy."));
-    });
+/// Settings → Modules (the page lives in `crate::modules::ui`).
+fn modules_page(ui: &mut Ui, s: &mut AppSettings) {
+    crate::modules::ui::page(ui, s);
 }
 
 fn lyrics_group(ui: &mut Ui, s: &mut AppSettings) {

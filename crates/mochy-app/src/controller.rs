@@ -488,6 +488,21 @@ impl PlayerController {
             return;
         }
 
+        // A song from a song-source module (Settings → Modules): ask it for the stream.
+        if crate::modules::parse_song_id(&song.id).is_some() {
+            let meta = mochy_core::models::TrackMeta::from(&song);
+            let (id, duration) = (song.id.clone(), song.duration_secs);
+            svc.rt.clone().spawn(async move {
+                let result = crate::modules::resolve_stream(id, meta).await.map(|st| Prepared {
+                    source: TrackSource::Remote { url: st.url, headers: vec![("User-Agent".into(), "Mochy".into())] },
+                    info: TrackInfo { duration_secs: duration, video_id: None, replay_gain_db: None, replay_peak: None },
+                    loudness_db: None,
+                    format: Some(st.quality_label),
+                });
+                svc.bus.send(AppMsg::Prepared { generation, uid, result });
+            });
+            return;
+        }
         let Some(video_id) = song.video_id.clone() else {
             self.state = PlayState::Error("song has no source".into());
             return;

@@ -325,6 +325,7 @@ fn liveprog_card(ui: &mut Ui, lp: &mut LiveprogSettings, st: &mut SpaceState, ac
         if let Some(m) = &st.lp_message {
             note(ui, m);
         }
+        module_scripts(ui, lp, st, accent);
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             ui.label(RichText::new(tr("Script name")).color(theme::TEXT_SECONDARY));
@@ -416,6 +417,53 @@ fn liveprog_card(ui: &mut Ui, lp: &mut LiveprogSettings, st: &mut SpaceState, ac
         }
         note(ui, tr("Scripts run code made by other people. Mochy leaves out EEL's file, folder, thread and sleep functions, so a script can only work on audio."));
     });
+}
+
+/// The Liveprog scripts audio-effect modules bring (Settings → Modules), as
+/// chips: one tap loads and runs it; a module script's presets set its knobs.
+fn module_scripts(ui: &mut Ui, lp: &mut LiveprogSettings, st: &mut SpaceState, accent: Color32) {
+    let scripts = crate::modules::scripts();
+    if scripts.is_empty() {
+        return;
+    }
+    ui.add_space(4.0);
+    section_label(ui, tr("From modules"));
+    ui.horizontal_wrapped(|ui| {
+        for s in scripts.iter() {
+            let on = lp.script == s.script;
+            let mut r = chip(ui, &s.name, on, accent);
+            let tip = match &s.description {
+                Some(d) => format!("{} · {d}", s.category),
+                None => s.category.clone(),
+            };
+            r = r.on_hover_text(tip);
+            if r.clicked() && !on {
+                st.lp_verdict = Some(eel2::check(&s.script).map_err(|e| e.to_string()));
+                st.lp_text = s.script.clone();
+                st.lp_name = s.name.chars().take(40).collect();
+                lp.script = s.script.clone();
+                lp.name = st.lp_name.clone();
+                lp.enabled = true;
+                st.lp_message = None;
+            }
+        }
+    });
+    if let Some(active) = scripts.iter().find(|s| s.script == lp.script && !s.presets.is_empty()) {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(tr("Presets")).small().color(theme::TEXT_SECONDARY));
+            for (name, values) in &active.presets {
+                if link_button(ui, name).clicked() {
+                    // only the script's own knobs, kept in their range
+                    let knobs = eel2::parse(&lp.script).knobs;
+                    for (knob, v) in values {
+                        if let Some(k) = knobs.iter().find(|k| &k.variable == knob) {
+                            lp.set_value(knob, k.snap(v.clamp(k.min, k.max)));
+                        }
+                    }
+                }
+            }
+        });
+    }
 }
 
 fn knob_row(ui: &mut Ui, label: &str, value: &mut f32, range: std::ops::RangeInclusive<f32>, decimals: usize) -> egui::Response {

@@ -18,6 +18,9 @@
 //! stores in the `lyrics` table); [`fetch`] grades those payloads with
 //! [`select::pick_best`] and parses the winner with [`parse_lrc`].
 
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures::future::join_all;
@@ -211,6 +214,27 @@ pub enum LyricsError {
 
 pub type LyricsResult<T> = Result<T, LyricsError>;
 
+/// What an [`ExtraSource`] runs: the track in, a raw payload (Mochy LRC dialect or plain
+/// text) out, `None` when it has no lyrics.
+pub type ExtraFetch = Arc<dyn Fn(TrackMeta) -> Pin<Box<dyn Future<Output = Option<String>> + Send>> + Send + Sync>;
+
+/// A lyrics source from outside this crate (a lyrics *module*, see `mochy-modules`),
+/// asked alongside the built-in providers and graded like them. Like Android's
+/// `ModuleLyricsProvider`, extra sources come first in the order, so when two answers are
+/// just as good the module's wins.
+#[derive(Clone)]
+pub struct ExtraSource {
+    /// Shown as `Lyrics::provider` when it wins (the module's name).
+    pub name: String,
+    pub fetch: ExtraFetch,
+}
+
+impl std::fmt::Debug for ExtraSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ExtraSource").field("name", &self.name).finish_non_exhaustive()
+    }
+}
+
 /// Fetch configuration.
 #[derive(Debug, Clone)]
 pub struct FetchConfig {
@@ -221,6 +245,8 @@ pub struct FetchConfig {
     /// InnerTube client for the YouTube sources (locale + visitor data shared with the app).
     /// `None` = a shared client of this crate's own.
     pub ytm: Option<mochy_innertube::YtmClient>,
+    /// Lyrics modules, highest priority first (asked before the built-in providers).
+    pub extra: Vec<ExtraSource>,
 }
 
 impl Default for FetchConfig {
@@ -233,6 +259,7 @@ impl Default for FetchConfig {
                 .collect(),
             timeout: Duration::from_secs(35),
             ytm: None,
+            extra: Vec::new(),
         }
     }
 }
@@ -309,11 +336,15 @@ pub async fn fetch(meta: &TrackMeta, cfg: &FetchConfig, http: &reqwest::Client) 
             order.push(*p);
         }
     }
+    // Extra sources (lyrics modules) take the first places of the order.
+    let extras = cfg.extra.len();
+    let total = extras + order.len();
     type Indexed = Vec<(usize, ProviderId)>;
     let (last_resort, regular): (Indexed, Indexed) = order
         .iter()
         .copied()
         .enumerate()
+        .map(|(i, p)| (i + extras, p))
         .partition(|(_, p)| *p == ProviderId::YouTubeCaptions);
     let ask = |set: Indexed| {
         let q = &q;
@@ -322,14 +353,26 @@ pub async fn fetch(meta: &TrackMeta, cfg: &FetchConfig, http: &reqwest::Client) 
                 .map(move |(i, p)| fetch_candidate(q, p, i, cfg.timeout, http)),
         )
     };
-    let mut candidates: Vec<Candidate> = ask(regular).await.into_iter().flatten().collect();
-    let mut best = pick_best(meta, &candidates, order.len()).cloned();
+    let ask_extra = join_all(cfg.extra.iter().enumerate().map(|(i, x)| {
+        let fut = (x.fetch)(meta.clone());
+        let name = x.name.clone();
+        let timeout = cfg.timeout;
+        async move {
+            match tokio::time::timeout(timeout, fut).await {
+                Ok(Some(raw)) => Candidate::extra(name, raw, i),
+                _ => None,
+            }
+        }
+    }));
+    let (from_extra, from_regular) = futures::join!(ask_extra, ask(regular));
+    let mut candidates: Vec<Candidate> = from_extra.into_iter().chain(from_regular).flatten().collect();
+    let mut best = pick_best(meta, &candidates, total).cloned();
     if best.is_none() && !last_resort.is_empty() {
         candidates.extend(ask(last_resort).await.into_iter().flatten());
-        best = pick_best(meta, &candidates, order.len()).cloned();
+        best = pick_best(meta, &candidates, total).cloned();
     }
     let best = best?;
-    Lyrics::from_lrc(best.provider.display_name(), &best.raw)
+    Lyrics::from_lrc(best.display_name(), &best.raw)
 }
 
 /// Fetch from a single provider (used by tests and the "pick provider" UI).

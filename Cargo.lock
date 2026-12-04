@@ -2970,6 +2970,7 @@ dependencies = [
  "mochy-innertube",
  "mochy-integrations",
  "mochy-lyrics",
+ "mochy-modules",
  "mochy-storage",
  "raw-window-handle",
  "reqwest",
@@ -3104,6 +3105,21 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "unicode-normalization",
+]
+
+[[package]]
+name = "mochy-modules"
+version = "1.0.0"
+dependencies = [
+ "regex",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tokio",
+ "tracing",
+ "url",
+ "zip",
 ]
 
 [[package]]

@@ -73,7 +73,8 @@ pub async fn load(svc: Services, song: Song, order: Vec<ProviderId>) -> LyricsSt
         None
     };
     let video_id = song.video_id.clone();
-    let cfg = FetchConfig { order, ytm, ..FetchConfig::default() };
+    // Lyrics modules that are on go first (Android `ModuleLyricsProvider`).
+    let cfg = FetchConfig { order, ytm, extra: crate::modules::lyrics_sources(), ..FetchConfig::default() };
     let fetched = guarded(async move {
         let found = mochy_lyrics::fetch(&meta, &cfg, &http).await;
         // Untimed lyrics + a video: time them from the video's captions when they line up

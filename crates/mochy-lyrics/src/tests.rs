@@ -850,3 +850,41 @@ fn paxsenix_scoring() {
     assert_eq!(scored[0].0.track_name.as_deref(), Some("Blinding Lights"));
     assert_eq!(scored[0].1, 230.0);
 }
+
+// ---- lyrics modules (extra sources) ----
+
+#[test]
+fn extra_sources_grade_like_main_sources_and_win_ties() {
+    let m = meta("Song", "Artist");
+    let total = 1 + ProviderId::all().len();
+    // same sync: the module (first in the order) wins
+    let cands = vec![
+        Candidate::extra("My Lyrics", EN_LINE, 0).unwrap(),
+        cand(ProviderId::BetterLyrics, EN_LINE, 1 + order_of(ProviderId::BetterLyrics)),
+    ];
+    assert_eq!(pick_best(&m, &cands, total).unwrap().display_name(), "My Lyrics");
+    // better sync from a built-in source still beats the module
+    let cands = vec![
+        Candidate::extra("My Lyrics", EN_LINE, 0).unwrap(),
+        cand(ProviderId::LrcLib, EN_WORD, 1 + order_of(ProviderId::LrcLib)),
+    ];
+    assert_eq!(pick_best(&m, &cands, total).unwrap().display_name(), "LrcLib");
+    assert!(Candidate::extra("Empty", "  ", 0).is_none());
+}
+
+#[tokio::test]
+async fn fetch_asks_extra_sources() {
+    let found: ExtraFetch = std::sync::Arc::new(|_meta| Box::pin(async { Some(EN_WORD.to_string()) }));
+    let missing: ExtraFetch = std::sync::Arc::new(|_meta| Box::pin(async { None }));
+    let cfg = FetchConfig {
+        order: Vec::new(),
+        extra: vec![
+            ExtraSource { name: "Nothing".into(), fetch: missing },
+            ExtraSource { name: "Word module".into(), fetch: found },
+        ],
+        ..FetchConfig::default()
+    };
+    let lyrics = fetch(&meta("Song", "Artist"), &cfg, &reqwest::Client::new()).await.expect("module lyrics");
+    assert_eq!(lyrics.provider, "Word module");
+    assert_eq!(lyrics.sync, SyncKind::Word);
+}

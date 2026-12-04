@@ -13,6 +13,8 @@ members = [
     "crates/mochy-signin",
     # Liveprog (JamesDSP EEL2 scripts) for Audio Lab
     "crates/mochy-eel2",
+    # Modules (song sources, lyrics, song info, Liveprog effects, looks)
+    "crates/mochy-modules",
 ]
 
 [workspace.package]

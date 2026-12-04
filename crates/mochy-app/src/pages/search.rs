@@ -228,6 +228,8 @@ pub fn show(ui: &mut Ui, cx: &mut Ctx, st: &mut SearchState, history: &[String],
             results(ui, cx, st, &res);
         }
     }
+    // Songs from song-source modules that are on (Settings → Modules).
+    crate::modules::ui::search_section(ui, cx, st.submitted.as_deref());
     ev
 }
 

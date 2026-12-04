@@ -18,6 +18,8 @@ mochy-storage = { path = "../mochy-storage" }
 mochy-download = { path = "../mochy-download" }
 mochy-integrations = { path = "../mochy-integrations" }
 mochy-importer = { path = "../mochy-importer" }
+# Modules (song sources, lyrics, song info, Liveprog effects, looks)
+mochy-modules = { path = "../mochy-modules" }
 eframe = { version = "0.37.0", default-features = false, features = ["glow", "accesskit", "clipboard", "default_fonts", "links", "system_fonts", "wayland", "x11"] }
 egui = "0.37.0"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp"] }
