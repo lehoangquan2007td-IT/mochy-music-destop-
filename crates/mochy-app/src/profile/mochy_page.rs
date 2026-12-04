@@ -206,6 +206,9 @@ impl Geo {
 /// What the header and cards asked for this frame.
 enum Act {
     OpenProfile,
+    /// Clicked the card's picture / name: edit the profile right there.
+    EditPhoto,
+    EditName,
     OpenSheet,
     Expand,
     Event(ProfileEvent),
@@ -237,6 +240,10 @@ pub(super) fn show(p: &mut ProfileUi, ui: &mut Ui, cx: &mut Ctx, args: &PageArgs
     for a in acts {
         match a {
             Act::OpenProfile => p.morph.open(m, p.page.parts, p.page.card_rect.center()),
+            Act::EditPhoto | Act::EditName => {
+                let id = p.active().id;
+                super::sheets::open_edit_focus(p, &id, if matches!(a, Act::EditPhoto) { super::sheets::EditFocus::Photo } else { super::sheets::EditFocus::Name });
+            }
             Act::OpenSheet => {
                 let from = p.page.card_rect;
                 let tilt = Tilt { rx: p.page.tilt_x.pos + p.page.lean_x.pos, ry: p.page.tilt_y.pos + p.page.lean_y.pos, scale: p.page.press.pos };
@@ -494,7 +501,14 @@ fn header_card(st: &mut PageState, ui: &mut Ui, _cx: &mut Ctx, m: &Clock, geo: &
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
         if hresp.clicked() && on_card_press && !st.long_fired {
-            acts.push(Act::OpenProfile);
+            let at = pointer.unwrap_or(Pos2::ZERO);
+            acts.push(if st.parts.photo.expand(4.0).contains(at) {
+                Act::EditPhoto
+            } else if st.parts.name_rect.expand(4.0).contains(at) {
+                Act::EditName
+            } else {
+                Act::OpenProfile
+            });
         }
         if hresp.secondary_clicked() && pointer.is_some_and(|p| card.contains(p)) {
             acts.push(Act::OpenSheet);
@@ -615,6 +629,23 @@ fn header_card(st: &mut PageState, ui: &mut Ui, _cx: &mut Ctx, m: &Clock, geo: &
         } else {
             let look = Look { name: info.name, number: info.number, joined: info.joined, photo: info.photo };
             st.parts = card::paint_front(ui, card, &look, if info.parts_hidden { 0.0 } else { 1.0 }, m.now, (1.0 - st.press.pos) / 0.035, true);
+            // Hovering the picture or the name lights it: both can be edited from the card.
+            if !info.parts_hidden && st.stage == Stage::Collapsed {
+                let hover_at = ui.input(|i| i.pointer.hover_pos());
+                let on_photo = hover_at.is_some_and(|p| st.parts.photo.expand(4.0).contains(p));
+                let on_name = hover_at.is_some_and(|p| st.parts.name_rect.expand(4.0).contains(p));
+                let hp = ctx.animate_bool_with_time(egui::Id::unique("idcard_photo_hover"), on_photo, 0.15);
+                let hn = ctx.animate_bool_with_time(egui::Id::unique("idcard_name_hover"), on_name, 0.15);
+                if hp > 0.0 {
+                    let r = st.parts.photo;
+                    ui.painter().circle_filled(r.center(), r.width() / 2.0, Color32::from_black_alpha((120.0 * hp) as u8));
+                    kit::glyph(ui.painter(), Rect::from_center_size(r.center(), Vec2::splat(r.width() * 0.26)), Glyph::Pencil, Color32::WHITE.gamma_multiply(hp));
+                }
+                if hn > 0.0 {
+                    let r = st.parts.name_rect;
+                    ui.painter().hline(r.x_range(), r.bottom() - 1.0, egui::Stroke::new(1.5, Color32::WHITE.gamma_multiply(0.7 * hn)));
+                }
+            }
         }
         kit::tilt_since(ui, start, card, Tilt { rx, ry, scale: st.press.pos });
     }

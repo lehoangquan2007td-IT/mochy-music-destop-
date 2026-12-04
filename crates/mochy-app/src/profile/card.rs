@@ -40,11 +40,13 @@ pub struct Parts {
     /// Left end of the name's baseline and its font size.
     pub name: (Pos2, f32),
     pub number: (Pos2, f32),
+    /// The name with its pencil: clicking it edits the name.
+    pub name_rect: Rect,
 }
 
 impl Default for Parts {
     fn default() -> Self {
-        Parts { photo: Rect::NOTHING, name: (Pos2::ZERO, 0.0), number: (Pos2::ZERO, 0.0) }
+        Parts { photo: Rect::NOTHING, name: (Pos2::ZERO, 0.0), number: (Pos2::ZERO, 0.0), name_rect: Rect::NOTHING }
     }
 }
 
@@ -98,6 +100,7 @@ pub fn paint_front(ui: &Ui, rect: Rect, look: &Look, parts_alpha: f32, seconds: 
     painter.galley_with_override_text_color(pos2(col_left, y), of.clone(), MUTED_TEXT);
     y += of.size().y;
     let name_base = y + kit::first_baseline(&name_g);
+    let name_rect = Rect::from_min_size(pos2(col_left, y), vec2(name_g.size().x + if edit_hint { pencil * 1.4 } else { 0.0 }, name_g.size().y));
     painter.galley_with_override_text_color(pos2(col_left, y), name_g.clone(), Color32::WHITE.gamma_multiply(a));
     if edit_hint && !name_g.elided {
         let r = Rect::from_min_size(pos2(col_left + name_g.size().x + pencil / 3.0, y + (name_g.size().y - pencil) / 2.0), Vec2::splat(pencil));
@@ -108,7 +111,7 @@ pub fn paint_front(ui: &Ui, rect: Rect, look: &Look, parts_alpha: f32, seconds: 
     if lit > 0.0 {
         painter.rect_filled(rect, CornerRadius::same(radius.min(255.0) as u8), Color32::from_white_alpha((36.0 * lit) as u8));
     }
-    Parts { photo, name: (pos2(col_left, name_base), name_font.size), number: (pos2(inner.left(), number_base), number_font.size) }
+    Parts { photo, name: (pos2(col_left, name_base), name_font.size), number: (pos2(inner.left(), number_base), number_font.size), name_rect }
 }
 
 /// Vertical text turned a quarter and sliding downward forever.

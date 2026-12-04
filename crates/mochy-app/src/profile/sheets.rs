@@ -99,8 +99,22 @@ pub(super) fn open_profiles(p: &mut ProfileUi, from: Rect, tilt: Tilt) {
 }
 
 pub(super) fn open_edit(p: &mut ProfileUi, id: &str) {
+    open_edit_focus(p, id, EditFocus::None);
+}
+
+/// What the edit sheet starts on when opened from the ID card.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum EditFocus {
+    None,
+    /// The name field, with the cursor in it.
+    Name,
+    /// The picture: the file picker opens right away.
+    Photo,
+}
+
+pub(super) fn open_edit_focus(p: &mut ProfileUi, id: &str, focus: EditFocus) {
     let Some(prof) = p.reg.get(id).cloned() else { return };
-    p.sheets.push(Kind::Edit(Edit { id: prof.id.clone(), name: prof.name.clone(), photo: None, picking: None, saving: false }));
+    p.sheets.push(Kind::Edit(Edit { id: prof.id.clone(), name: prof.name.clone(), photo: None, picking: None, saving: false, focus }));
 }
 
 pub(super) fn open_devs(p: &mut ProfileUi) {
@@ -1053,6 +1067,8 @@ struct Edit {
     photo: Option<Picked>,
     picking: Option<PickTask>,
     saving: bool,
+    /// Consumed on the first frame: focus the name or open the picker.
+    focus: EditFocus,
 }
 
 fn edit_body(p: &mut ProfileUi, ui: &mut Ui, cx: &mut Ctx, s: &mut Edit, out: &mut Vec<Out>) {
@@ -1075,7 +1091,12 @@ fn edit_body(p: &mut ProfileUi, ui: &mut Ui, cx: &mut Ctx, s: &mut Edit, out: &m
     ui.add_space(22.0);
     ui.label(egui::RichText::new(tr("username")).font(crate::ui::theme::bold(&ctx, 18.0)).color(kit::MUTED));
     ui.add_space(10.0);
-    kit::text_field(ui, Id::unique(("edit_name", &s.id)), &mut s.name, tr("username"), store::NAME_MAX);
+    let name_resp = kit::text_field(ui, Id::unique(("edit_name", &s.id)), &mut s.name, tr("username"), store::NAME_MAX);
+    match std::mem::replace(&mut s.focus, EditFocus::None) {
+        EditFocus::Name => name_resp.request_focus(),
+        EditFocus::Photo if s.picking.is_none() => s.picking = Some(pick_photo(&ctx)),
+        _ => {}
+    }
     ui.add_space(24.0);
     ui.label(egui::RichText::new(tr("profile picture")).font(crate::ui::theme::bold(&ctx, 18.0)).color(kit::MUTED));
     ui.add_space(12.0);
@@ -1109,7 +1130,8 @@ fn edit_body(p: &mut ProfileUi, ui: &mut Ui, cx: &mut Ctx, s: &mut Edit, out: &m
     ui.add_space(26.0);
     ui.label(egui::RichText::new(tr("Mochy will never store your data online!")).font(crate::ui::theme::bold(&ctx, 12.0)).color(kit::FAINT));
     ui.add_space(10.0);
-    let ready = !s.name.trim().is_empty() && !s.saving;
+    // A new picture alone can be saved too (the name may still be unset).
+    let ready = (!s.name.trim().is_empty() || s.photo.is_some()) && !s.saving;
     if kit::wide_button(ui, tr("Done"), ready, true).clicked() {
         s.saving = true;
         let name = store::clean_name(&s.name);
