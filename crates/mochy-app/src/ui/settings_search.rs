@@ -132,9 +132,12 @@ pub fn search_box(ui: &mut Ui) {
         (s.query.clone(), s.shown_last)
     });
     ui.horizontal(|ui| {
+        // The edit adds its 2×10 px margin around this width.
+        let room = 20.0 + if q.is_empty() { 0.0 } else { 36.0 };
         let edit = egui::TextEdit::singleline(&mut q)
             .hint_text(tr("Search settings"))
-            .desired_width(ui.available_width().min(420.0))
+            // Leave room for the clear button so the row never widens its column.
+            .desired_width((ui.available_width() - room).clamp(80.0, 420.0))
             .margin(vec2(10.0, 6.0));
         let r = ui.add(edit);
         if r.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
