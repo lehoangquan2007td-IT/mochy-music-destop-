@@ -10,7 +10,7 @@ use mochy_core::settings::AppSettings;
 
 use crate::ui::fonts::{self, FontError, FontKind};
 use crate::ui::i18n::tr;
-use crate::ui::{settings_search, theme};
+use crate::ui::theme;
 use crate::widgets::{self, TEXT, TEXT_DIM};
 
 const ERROR: Color32 = Color32::from_rgb(0xFF, 0x8A, 0x8A);
@@ -35,17 +35,8 @@ fn error_text(e: FontError) -> &'static str {
     })
 }
 
-/// Settings → Font (one call from `pages/settings.rs`).
-pub fn settings_section(ui: &mut Ui, s: &mut AppSettings) {
-    settings_search::group_with_keywords(
-        ui,
-        tr("Font"),
-        "font typeface ttf otf import heading subheading global bold italic light phông chữ kiểu chữ",
-        |ui| body(ui, s),
-    );
-}
-
-fn body(ui: &mut Ui, s: &mut AppSettings) {
+/// The font customizer (Settings → Customisation → Font opens it).
+pub fn body(ui: &mut Ui, s: &mut AppSettings) {
     let ctx = ui.ctx().clone();
     let role_key = Id::unique("mochy_font_role");
     let mut role: FontRole = ctx.data(|d| d.get_temp(role_key)).unwrap_or_default();
@@ -209,7 +200,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut s = AppSettings::default();
         for _ in 0..2 {
-            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| settings_section(ui, &mut s));
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| body(ui, &mut s));
             out.textures_delta.clear();
         }
         assert_eq!(s.fonts, mochy_core::fonts::FontSettings::default());

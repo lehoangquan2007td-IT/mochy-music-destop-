@@ -2,8 +2,9 @@
 
 use std::sync::Arc;
 
-use egui::{RichText, Sense, Ui, vec2};
+use egui::{Color32, CornerRadius, FontId, Rect, RichText, Sense, Ui, pos2, vec2};
 use mochy_core::models::{Album, Artist, Playlist, Shelf, ShelfItem, Song};
+use mochy_core::settings::PlaylistStyle;
 
 use crate::actions::{Action, Ctx, LoadState};
 use crate::images::{ImageSrc, LARGE_PX};
@@ -29,43 +30,139 @@ fn header(
     songs: Option<&Arc<Vec<Song>>>,
     extra: impl FnOnce(&mut Ui, &mut Ctx),
 ) {
-    ui.horizontal(|ui| {
-        let size = 200.0;
-        let (rect, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
-        let tex = src.and_then(|s| cx.images.get(s, LARGE_PX));
-        widgets::paint_artwork(ui, rect, tex.as_ref(), if round { size / 2.0 } else { cx.radius * 1.4 });
-        ui.add_space(20.0);
-        ui.vertical(|ui| {
-            ui.add_space(28.0);
-            ui.label(RichText::new(kind).size(13.0).color(TEXT_DIM));
-            ui.label(RichText::new(title).size(32.0).strong().color(TEXT));
-            if !sub.is_empty() {
-                ui.label(RichText::new(sub).size(14.0).color(TEXT_DIM));
-            }
-            if let Some(d) = desc.filter(|d| !d.trim().is_empty()) {
-                let short: String = d.chars().take(220).collect();
-                ui.label(RichText::new(if d.chars().count() > 220 { format!("{short}…") } else { short }).size(12.5).color(TEXT_DIM))
-                    .on_hover_text(d);
-            }
-            ui.add_space(12.0);
+    // Settings → Customisation → Playlist styles; artists keep the classic
+    // layout with their round picture.
+    let style = if round { PlaylistStyle::Classic } else { crate::ui::customisation::playlist_style() };
+    match style {
+        PlaylistStyle::Classic => {
             ui.horizontal(|ui| {
-                if let Some(list) = songs.filter(|l| !l.is_empty()) {
-                    if widgets::accent_button(ui, Icon::Play, tr("Play"), cx.accent, true).clicked() {
-                        cx.act(Action::PlayList { songs: list.clone(), start: 0, shuffle: false });
+                let size = 200.0;
+                let (rect, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
+                let tex = src.and_then(|s| cx.images.get(s, LARGE_PX));
+                widgets::paint_artwork(ui, rect, tex.as_ref(), if round { size / 2.0 } else { cx.radius * 1.4 });
+                ui.add_space(20.0);
+                ui.vertical(|ui| {
+                    ui.add_space(28.0);
+                    ui.label(RichText::new(kind).size(13.0).color(TEXT_DIM));
+                    ui.label(RichText::new(title).size(32.0).strong().color(TEXT));
+                    if !sub.is_empty() {
+                        ui.label(RichText::new(sub).size(14.0).color(TEXT_DIM));
                     }
-                    if widgets::accent_button(ui, Icon::Shuffle, tr("Shuffle"), cx.accent, false).clicked() {
-                        cx.act(Action::PlayList { songs: list.clone(), start: 0, shuffle: true });
-                    }
-                    if widgets::accent_button(ui, Icon::Queue, tr("Add to queue"), cx.accent, false).clicked() {
-                        cx.act(Action::AddToQueue(list.as_ref().clone()));
-                    }
-                    crate::downloads::ui::download_all_button(ui, cx, list);
-                }
-                extra(ui, cx);
+                    description(ui, desc);
+                    ui.add_space(12.0);
+                    actions_row(ui, cx, songs, extra);
+                });
             });
-        });
-    });
+        }
+        PlaylistStyle::Flow => {
+            flow_banner(ui, cx, src, kind, title, sub);
+            description(ui, desc);
+            ui.add_space(12.0);
+            actions_row(ui, cx, songs, extra);
+        }
+        PlaylistStyle::Minimal => {
+            // No cover: a compact title over a soft wash of the theme colour.
+            let w = ui.available_width();
+            let wash = Rect::from_min_size(ui.cursor().min, vec2(w, 170.0));
+            if ui.is_rect_visible(wash) {
+                vertical_fade(ui.painter(), wash, cx.accent.gamma_multiply(0.28), Color32::TRANSPARENT);
+            }
+            ui.add_space(22.0);
+            ui.horizontal(|ui| {
+                ui.add_space(4.0);
+                ui.vertical(|ui| {
+                    ui.label(RichText::new(kind).size(12.5).color(TEXT_DIM));
+                    ui.label(RichText::new(title).font(crate::ui::theme::heading(ui.ctx(), 26.0)).color(TEXT));
+                    if !sub.is_empty() {
+                        ui.label(RichText::new(sub).size(13.0).color(TEXT_DIM));
+                    }
+                    description(ui, desc);
+                    ui.add_space(10.0);
+                    actions_row(ui, cx, songs, extra);
+                });
+            });
+        }
+    }
     ui.add_space(18.0);
+}
+
+/// Playlist style "Flow": the cover as a wide banner fading to dark at its
+/// foot, the title over it (Android `PlaylistStyle.FLOW`).
+fn flow_banner(ui: &mut Ui, cx: &mut Ctx, src: Option<&ImageSrc>, kind: &str, title: &str, sub: &str) {
+    let w = ui.available_width();
+    let h = (w * 0.32).clamp(220.0, 340.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    let radius = (cx.radius * 1.4).clamp(0.0, 40.0);
+    let cr = CornerRadius::same(radius as u8);
+    match src.and_then(|s| cx.images.get(s, LARGE_PX)) {
+        Some(t) => {
+            egui::Image::from_texture(&t).uv(widgets::cover_uv(t.size_vec2(), rect.size())).corner_radius(cr).paint_at(ui, rect);
+        }
+        None => {
+            ui.painter().rect_filled(rect, cr, widgets::SURFACE_2);
+        }
+    }
+    // Dark at the foot so the title reads; the last `radius` px are a rounded strip.
+    let fade_top = rect.top() + rect.height() * 0.3;
+    let foot = (rect.bottom() - radius).max(fade_top);
+    let dark = Color32::from_black_alpha(215);
+    vertical_fade(ui.painter(), Rect::from_min_max(pos2(rect.left(), fade_top), pos2(rect.right(), foot)), Color32::TRANSPARENT, dark);
+    let strip = Rect::from_min_max(pos2(rect.left(), foot), rect.max);
+    ui.painter().rect_filled(strip, CornerRadius { nw: 0, ne: 0, sw: radius as u8, se: radius as u8 }, dark);
+    let max_w = rect.width() - 48.0;
+    let x = rect.left() + 24.0;
+    let mut y = rect.bottom() - 22.0;
+    let line = |y: &mut f32, text: &str, font: FontId, color: Color32, gap: f32| {
+        let g = widgets::galley_trunc(ui, text, font, color, max_w);
+        *y -= g.size().y + gap;
+        ui.painter().galley(pos2(x, *y), g, color);
+    };
+    if !sub.is_empty() {
+        line(&mut y, sub, FontId::proportional(14.0), Color32::from_white_alpha(200), 0.0);
+    }
+    line(&mut y, title, crate::ui::theme::heading(ui.ctx(), 38.0), Color32::WHITE, 4.0);
+    line(&mut y, kind, FontId::proportional(13.0), Color32::from_white_alpha(190), 2.0);
+}
+
+fn vertical_fade(p: &egui::Painter, r: Rect, top: Color32, bottom: Color32) {
+    let mut m = egui::Mesh::default();
+    m.colored_vertex(r.left_top(), top);
+    m.colored_vertex(r.right_top(), top);
+    m.colored_vertex(r.right_bottom(), bottom);
+    m.colored_vertex(r.left_bottom(), bottom);
+    m.add_triangle(0, 1, 2);
+    m.add_triangle(0, 2, 3);
+    p.add(egui::Shape::mesh(m));
+}
+
+fn description(ui: &mut Ui, desc: Option<&str>) {
+    if let Some(d) = desc.filter(|d| !d.trim().is_empty()) {
+        let short: String = d.chars().take(220).collect();
+        ui.label(RichText::new(if d.chars().count() > 220 { format!("{short}…") } else { short }).size(12.5).color(TEXT_DIM))
+            .on_hover_text(d);
+    }
+}
+
+/// Play / shuffle / queue / download, then the page's own buttons.
+fn actions_row(ui: &mut Ui, cx: &mut Ctx, songs: Option<&Arc<Vec<Song>>>, extra: impl FnOnce(&mut Ui, &mut Ctx)) {
+    ui.horizontal(|ui| {
+        if let Some(list) = songs.filter(|l| !l.is_empty()) {
+            if widgets::accent_button(ui, Icon::Play, tr("Play"), cx.accent, true).clicked() {
+                cx.act(Action::PlayList { songs: list.clone(), start: 0, shuffle: false });
+            }
+            if widgets::accent_button(ui, Icon::Shuffle, tr("Shuffle"), cx.accent, false).clicked() {
+                cx.act(Action::PlayList { songs: list.clone(), start: 0, shuffle: true });
+            }
+            if widgets::accent_button(ui, Icon::Queue, tr("Add to queue"), cx.accent, false).clicked() {
+                cx.act(Action::AddToQueue(list.as_ref().clone()));
+            }
+            crate::downloads::ui::download_all_button(ui, cx, list);
+        }
+        extra(ui, cx);
+    });
 }
 
 fn total_duration(songs: &[Song]) -> String {

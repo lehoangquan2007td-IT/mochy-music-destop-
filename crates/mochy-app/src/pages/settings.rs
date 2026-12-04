@@ -478,36 +478,10 @@ fn behaviour_page(ui: &mut Ui, s: &mut AppSettings, sc: &SettingsCtx, ev: &mut V
     });
 }
 
-/// Settings → Customisation (Android `CustomisationScreen`).
+/// Settings → Customisation (Android `CustomisationScreen`): see
+/// `crate::ui::customisation`.
 fn customisation_page(ui: &mut Ui, s: &mut AppSettings) {
-    group(ui, tr("Theme"), |ui| {
-        controls::switch(ui, &mut s.appearance.dynamic_theme, tr("Dynamic theme (accent from artwork)"));
-        let fixed = !s.appearance.dynamic_theme;
-        controls::reveal(ui, "custom_accent", fixed, |ui| {
-            ui.horizontal(|ui| {
-                let mut custom = s.appearance.selected_theme_color.is_some();
-                if ui.checkbox(&mut custom, tr("Custom accent color")).changed() {
-                    s.appearance.selected_theme_color = if custom { Some(0x8E8E8E) } else { None };
-                }
-                if let Some(c) = s.appearance.selected_theme_color {
-                    let mut rgb = [(c >> 16) as u8, (c >> 8) as u8, c as u8];
-                    if ui.color_edit_button_srgb(&mut rgb).changed() {
-                        s.appearance.selected_theme_color = Some(((rgb[0] as u32) << 16) | ((rgb[1] as u32) << 8) | rgb[2] as u32);
-                    }
-                }
-            });
-        });
-        if s.appearance.dynamic_theme {
-            hint(ui, tr("Turn off the dynamic theme to pick a fixed accent color."));
-        }
-        controls::switch(ui, &mut s.appearance.pure_black, tr("Pure black background"));
-        ui.horizontal(|ui| {
-            ui.label(tr("Cover corner radius"));
-            ui.add(egui::Slider::new(&mut s.appearance.thumbnail_corner_radius, 0.0..=32.0).suffix(" px"));
-        });
-    });
-    crate::ui::fonts_ui::settings_section(ui, s); // UI agent: custom fonts
-    crate::pages::player_styles::appearance_section(ui, s);
+    crate::ui::customisation::page(ui, s);
 }
 
 /// Settings → Modules.

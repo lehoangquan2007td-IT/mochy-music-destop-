@@ -9,7 +9,7 @@
 
 pub mod bedside;
 pub mod click_wheel;
-mod clock;
+pub mod clock;
 mod settings_ui;
 pub mod share;
 mod switcher;
@@ -22,7 +22,7 @@ use mochy_core::models::Song;
 use mochy_core::player_look::{CoverShape, PlayerBackground, PlayerLook, PlayerStyle};
 use mochy_core::settings::AppSettings;
 
-pub use settings_ui::{appearance_section, now_playing_section};
+pub use settings_ui::{now_playing_section, style_name};
 
 use super::now_playing::NpUi;
 use super::{NowInfo, SideTab};
@@ -39,6 +39,10 @@ pub struct Look {
     pub player: PlayerLook,
     /// Frosted / translucent effects allowed (Appearance → glass).
     pub glass: bool,
+    /// Glass strength, px (Settings → Customisation → Blur strength).
+    pub blur_px: f32,
+    /// Glass quality: more frost layers when `true`.
+    pub blur_high: bool,
 }
 
 static LOOK: RwLock<Option<Look>> = RwLock::new(None);
@@ -83,7 +87,14 @@ pub fn begin_frame(ctx: &egui::Context, s: &mut AppSettings, song: Option<&Song>
     if let Some(st) = shots_style() {
         player.style = st;
     }
-    let look = Look { player, glass: !s.appearance.disable_blur };
+    s.appearance.sanitize();
+    let look = Look {
+        player,
+        glass: !s.appearance.disable_blur,
+        blur_px: s.appearance.blur_strength,
+        blur_high: s.appearance.blur_quality == mochy_core::settings::BlurQuality::High,
+    };
+    crate::ui::customisation::begin_frame(s);
     if let Ok(mut l) = LOOK.write() {
         *l = Some(look);
     }
@@ -109,7 +120,12 @@ fn shots_style() -> Option<PlayerStyle> {
 }
 
 pub fn look() -> Look {
-    LOOK.read().ok().and_then(|l| l.clone()).unwrap_or_else(|| Look { glass: true, ..Default::default() })
+    LOOK.read().ok().and_then(|l| l.clone()).unwrap_or_else(|| Look {
+        glass: true,
+        blur_px: mochy_core::settings::DEFAULT_BLUR_STRENGTH,
+        blur_high: true,
+        ..Default::default()
+    })
 }
 
 /// Motion allowed (respect the animations switch for continuous motion).
@@ -155,6 +171,16 @@ pub fn paint_backdrop(ui: &Ui, cx: &mut Ctx, now: &NowInfo, rect: Rect, grad: (C
     paint_background(ui, cx, now, rect, grad, l.player.background, l.glass, force);
 }
 
+/// The frost of the blurred cover: (layers, offset of each, px) for a glass
+/// strength and quality (strength 25 px, high = the original 6 × 18 px).
+pub fn frost_layers(glass: bool, blur_px: f32, high: bool) -> (usize, f32) {
+    if !glass {
+        return (1, 0.0);
+    }
+    let px = if blur_px.is_finite() { blur_px.clamp(mochy_core::settings::BLUR_STRENGTH_MIN, mochy_core::settings::BLUR_STRENGTH_MAX) } else { 25.0 };
+    (if high { 6 } else { 3 }, px * 18.0 / 25.0)
+}
+
 /// Any background style into `rect`; `force` paints the cover gradient too.
 #[allow(clippy::too_many_arguments)]
 pub fn paint_background(ui: &Ui, cx: &mut Ctx, now: &NowInfo, rect: Rect, grad: (Color32, Color32), bg: PlayerBackground, glass: bool, force: bool) {
@@ -182,10 +208,11 @@ pub fn paint_background(ui: &Ui, cx: &mut Ctx, now: &NowInfo, rect: Rect, grad: 
             // A cheap frost: the cover blown up several times, slightly offset.
             if let Some(tex) = cover_tex(cx, now) {
                 let side = rect.width().max(rect.height()) * 1.35;
-                let n = if glass { 6 } else { 1 };
+                let l = look();
+                let (n, spread) = frost_layers(glass, l.blur_px, l.blur_high);
                 for k in 0..n {
                     let a = k as f32 / n as f32 * std::f32::consts::TAU;
-                    let off = vec2(a.cos(), a.sin()) * 18.0 * (k > 0) as u8 as f32;
+                    let off = vec2(a.cos(), a.sin()) * spread * (k > 0) as u8 as f32;
                     let r = Rect::from_center_size(rect.center() + off, vec2(side, side));
                     let alpha = if k == 0 { 150 } else { 40 };
                     p.image(tex.id(), r, widgets::cover_uv(tex.size_vec2(), r.size()), Color32::from_white_alpha(alpha));
@@ -501,6 +528,20 @@ fn paint_style_icon(p: &egui::Painter, r: Rect, color: Color32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn frost_follows_strength_and_quality() {
+        assert_eq!(frost_layers(false, 40.0, true), (1, 0.0));
+        let (n, off) = frost_layers(true, 25.0, true);
+        assert_eq!(n, 6);
+        assert!((off - 18.0).abs() < 1e-4);
+        let (n, off) = frost_layers(true, 50.0, false);
+        assert_eq!(n, 3);
+        assert!((off - 36.0).abs() < 1e-4);
+        // Out of range / NaN strengths are clamped.
+        assert!((frost_layers(true, 1.0, true).1 - 10.0 * 18.0 / 25.0).abs() < 1e-4);
+        assert!((frost_layers(true, f32::NAN, true).1 - 18.0).abs() < 1e-4);
+    }
 
     #[test]
     fn cover_zoom_fits_or_crops() {

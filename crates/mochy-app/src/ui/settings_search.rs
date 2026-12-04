@@ -157,6 +157,7 @@ pub fn group(ui: &mut Ui, title: &str, body: impl FnOnce(&mut Ui)) {
 }
 
 /// [`group`] with extra search words that aren't drawn (synonyms).
+#[allow(dead_code)]
 pub fn group_with_keywords(ui: &mut Ui, title: &str, keywords: &str, body: impl FnOnce(&mut Ui)) {
     filtered(ui, title, &[title, keywords], |ui| draw_group(ui, title, body));
 }
