@@ -5,12 +5,15 @@
 //! modules bring to the rest of the app:
 //!
 //! * lyrics modules → [`lyrics_sources`] (asked first in the lyrics chain),
-//! * song sources → [`song_sources`] / [`search`] / [`resolve_stream`],
+//! * song sources (the built-in Monochrome and JioSaavn, and web services) →
+//!   [`song_sources`] / [`search`] / [`resolve_stream`], and normal songs
+//!   played through them ([`playback`]),
 //! * audio modules → [`scripts`] (Liveprog scripts in the Audio Lab),
 //! * looks → laid onto the settings by [`frame`] (and given back when off).
 //!
 //! The page itself is [`ui`].
 
+pub mod playback;
 pub mod ui;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -22,6 +25,8 @@ use mochy_core::models::TrackMeta;
 use mochy_core::settings::AppSettings;
 use mochy_modules::install::{self, CheckError, Ready};
 use mochy_modules::looks::{self, LookTarget};
+use mochy_modules::SongSource;
+use mochy_modules::builtin::monochrome;
 use mochy_modules::registry::{Feature, Installed, ModuleScript, Registry};
 use mochy_modules::web::{CatalogTrack, ModuleStream, Target, TrackMetadata, TrackQuery};
 
@@ -69,7 +74,10 @@ pub struct Busy {
     pub updating: Option<String>,
     pub checking_update: HashSet<String>,
     pub pinging: HashSet<String>,
-    pub ping: HashMap<String, Result<(), String>>,
+    pub ping: HashMap<String, Result<String, String>>,
+    /// Monochrome: a pasted server link being checked, and why the last one wasn't added.
+    pub adding_server: bool,
+    pub server_error: Option<String>,
     pub tests: HashMap<String, TestState>,
     /// A short message for the page (installed, updated, failed…).
     pub notice: Option<(String, Instant)>,
@@ -358,13 +366,22 @@ pub fn start_update(h: &mut Hub, id: &str) {
     });
 }
 
-/// "Check server": ask a web module's manifest again.
+/// "Check server": ask a web module's manifest again, or a built-in
+/// module's service for a small search.
 pub fn start_ping(h: &mut Hub, id: &str) {
-    let Some(target) = h.reg.get(id).and_then(target_of) else { return };
+    let Some(m) = h.reg.get(id) else { return };
+    type Check = std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, String>> + Send>>;
+    let check: Check = if m.builtin {
+        let Some(src) = SongSource::of(m) else { return };
+        Box::pin(async move { src.check().await })
+    } else {
+        let Some(target) = target_of(m) else { return };
+        Box::pin(async move { target.ping().await.map(|_| String::new()).map_err(|e| e.to_string()) })
+    };
     let id = id.to_owned();
     h.busy.pinging.insert(id.clone());
     rt().spawn(async move {
-        let r = target.ping().await.map_err(|e| e.to_string());
+        let r = check.await;
         let mut h = hub();
         h.busy.pinging.remove(&id);
         h.busy.ping.insert(id, r);
@@ -376,13 +393,36 @@ pub fn start_ping(h: &mut Hub, id: &str) {
 /// "Test the module" with a song typed as `Artist - Title` (or just a title).
 pub fn start_test(h: &mut Hub, id: &str, song: &str) {
     let Some(m) = h.reg.get(id) else { return };
-    let Some(target) = target_of(m) else { return };
-    let features = m.features();
     let (artist, title) = match song.split_once(" - ").or_else(|| song.split_once(" – ")) {
         Some((a, t)) => (a.trim().to_owned(), t.trim().to_owned()),
         None => (String::new(), song.trim().to_owned()),
     };
     let q = TrackQuery { title, artists: if artist.is_empty() { Vec::new() } else { vec![artist] }, ..Default::default() };
+    if m.builtin {
+        let Some(src) = SongSource::of(m) else { return };
+        let id = id.to_owned();
+        h.busy.tests.insert(id.clone(), TestState::Running);
+        rt().spawn(async move {
+            let mut report = TestReport::default();
+            let query = format!("{} {}", q.artists.first().map(String::as_str).unwrap_or(""), q.title).trim().to_owned();
+            let songs = src.search(&query).await;
+            if let Ok(list) = &songs {
+                let best = mochy_modules::matcher::ranked(&q, list).into_iter().next().or_else(|| list.first().cloned());
+                if let Some(t) = best {
+                    let tq = TrackQuery { title: t.title.clone(), artists: vec![t.artist.clone()], ..Default::default() };
+                    report.stream = Some(src.stream_of(&t.id, &tq).await);
+                }
+            }
+            report.songs = Some(songs);
+            let mut h = hub();
+            h.busy.tests.insert(id, TestState::Done(Box::new(report)));
+            drop(h);
+            repaint();
+        });
+        return;
+    }
+    let Some(target) = target_of(m) else { return };
+    let features = m.features();
     let id = id.to_owned();
     h.busy.tests.insert(id.clone(), TestState::Running);
     rt().spawn(async move {
@@ -420,7 +460,7 @@ pub fn target_of(m: &Installed) -> Option<Target> {
     Some(Target { id: m.id.clone(), name: m.name(), base: m.base.clone()?, manifest: m.manifest.clone(), values: m.values.clone() })
 }
 
-fn query_of(meta: &TrackMeta) -> TrackQuery {
+pub(crate) fn query_of(meta: &TrackMeta) -> TrackQuery {
     TrackQuery {
         title: meta.title.clone(),
         artists: meta.artists.clone(),
@@ -456,9 +496,9 @@ pub fn lyrics_sources() -> Vec<mochy_lyrics::ExtraSource> {
         .collect()
 }
 
-/// The enabled song-source modules, in order.
-pub fn song_sources() -> Vec<Target> {
-    hub().reg.enabled().filter(|m| m.adds(Feature::Songs)).filter_map(target_of).collect()
+/// The enabled song-source modules (built-in and web), in order.
+pub fn song_sources() -> Vec<SongSource> {
+    hub().reg.enabled().filter_map(SongSource::of).collect()
 }
 
 /// Search every enabled song source at once (results per module, in order).
@@ -496,15 +536,55 @@ pub async fn resolve_stream(song_id: String, meta: TrackMeta) -> Result<ModuleSt
         if !m.enabled {
             return Err(format!("{} {}", m.name(), crate::ui::i18n::tr("is switched off.")));
         }
-        target_of(m).ok_or_else(|| "no service".to_owned())?
+        SongSource::of(m).ok_or_else(|| "no service".to_owned())?
     };
-    let track = CatalogTrack { id: track_id, title: meta.title.clone(), artist: meta.artists.join(", "), ..Default::default() };
-    match target.stream(&track).await {
+    match target.stream_of(&track_id, &query_of(&meta)).await {
         Ok(Some(s)) if s.kind == mochy_modules::StreamKind::File => Ok(s),
         Ok(Some(_)) => Err(crate::ui::i18n::tr("This module only has HLS/DASH streams, which the desktop player can't play yet.").to_owned()),
         Ok(None) => Err(format!("{} {}", target.name, crate::ui::i18n::tr("gave no stream Mochy can play."))),
         Err(e) => Err(format!("{}: {e}", target.name)),
     }
+}
+
+/// Monochrome: check a pasted server (or Monochrome site) link and add the server behind it.
+pub fn start_add_server(h: &mut Hub, id: &str, link: String) {
+    let Some(m) = h.reg.get(id) else { return };
+    let values = m.values.clone();
+    let id = id.to_owned();
+    h.busy.adding_server = true;
+    h.busy.server_error = None;
+    rt().spawn(async move {
+        let r = mochy_modules::sources::find_monochrome_server(&values, &link).await;
+        let mut h = hub();
+        h.busy.adding_server = false;
+        match r {
+            Ok(server) => {
+                let mut added = h.reg.get(&id).map(|m| monochrome::added_servers(&m.values)).unwrap_or_default();
+                let name = server.name.clone();
+                added.push(server);
+                set_servers(&mut h, &id, &added);
+                h.ui.server_link.clear();
+                h.notice(format!("{name} {}", crate::ui::i18n::tr("was added. Songs are looked for there first.")));
+            }
+            Err(p) => h.busy.server_error = Some(ui::server_problem_text(p).to_owned()),
+        }
+        drop(h);
+        repaint();
+    });
+}
+
+/// Monochrome: take an added server off the list.
+pub fn remove_server(h: &mut Hub, id: &str, url: &str) {
+    let Some(m) = h.reg.get(id) else { return };
+    let added: Vec<monochrome::Server> = monochrome::added_servers(&m.values).into_iter().filter(|s| s.url != url).collect();
+    set_servers(h, id, &added);
+    mochy_modules::sources::forget_monochrome_server(url);
+}
+
+fn set_servers(h: &mut Hub, id: &str, added: &[monochrome::Server]) {
+    h.reg.set_raw_value(id, monochrome::SERVERS_KEY, &monochrome::servers_value(added));
+    h.busy.ping.remove(id);
+    h.changed();
 }
 
 /// The song id a module song gets.

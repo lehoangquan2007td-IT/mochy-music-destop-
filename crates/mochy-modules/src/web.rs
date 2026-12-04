@@ -59,6 +59,8 @@ pub struct ModuleStream {
     pub quality_label: String,
     pub sample_rate: Option<u32>,
     pub bit_depth: Option<u32>,
+    /// Headers the media request needs (empty: Mochy's own).
+    pub headers: Vec<(String, String)>,
 }
 
 /// A module's answer to `/metadata`.
@@ -375,7 +377,7 @@ fn stream_from(url: &str, o: &Map<String, Value>) -> ModuleStream {
             .collect();
         if parts.is_empty() { "Stream".into() } else { parts.join(" · ") }
     });
-    ModuleStream { url: url.to_owned(), kind, codec, quality_label: crate::sanitize::clean_text(&label, 60, false), sample_rate, bit_depth }
+    ModuleStream { url: url.to_owned(), kind, codec, quality_label: crate::sanitize::clean_text(&label, 60, false), sample_rate, bit_depth, headers: Vec::new() }
 }
 
 /// A `/stream/{id}` answer; `None` when it has no usable link or is encrypted.

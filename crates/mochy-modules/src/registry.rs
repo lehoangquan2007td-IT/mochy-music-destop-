@@ -15,6 +15,8 @@ use crate::manifest::Manifest;
 use crate::sanitize::{child, safe_segment};
 
 const FILE_NAME: &str = "registry.json";
+/// The "from" line of a built-in module.
+pub const BUILT_IN_FROM: &str = "Built into Mochy";
 /// A `.eel` script bigger than this isn't read.
 pub const MAX_SCRIPT_BYTES: u64 = 512 * 1024;
 
@@ -110,6 +112,9 @@ pub struct Installed {
     /// Its font, once imported into the app's fonts (`custom:<uuid>`).
     #[serde(default)]
     pub font_id: Option<String>,
+    /// Comes with Mochy (Monochrome, JioSaavn): written in Rust, can't be removed.
+    #[serde(default)]
+    pub builtin: bool,
     #[serde(skip)]
     pub manifest: Manifest,
 }
@@ -126,6 +131,9 @@ impl Installed {
 
     /// Android `WebModule.adds` / `LocalModule.adds`.
     pub fn features(&self) -> Vec<Feature> {
+        if self.builtin {
+            return vec![Feature::Songs];
+        }
         features_of(&self.manifest, self.base.is_some())
     }
 
@@ -260,7 +268,50 @@ impl Registry {
         });
         let mut seen = std::collections::HashSet::new();
         file.modules.retain(|m| seen.insert(m.id.clone()));
-        Registry { root: root.to_path_buf(), file }
+        let mut reg = Registry { root: root.to_path_buf(), file };
+        reg.ensure_builtins();
+        reg
+    }
+
+    /// The modules that come with Mochy are always there (Android
+    /// `ModuleRegistry.builtIn`): added switched off at the top of the list
+    /// the first time, Monochrome first; their manifest always follows this
+    /// version of the app, and their switch, options and place stay.
+    fn ensure_builtins(&mut self) {
+        // something added from outside can't pose as one of them
+        self.file.modules.retain(|m| m.builtin == crate::builtin::is_builtin(&m.id));
+        for (at, id) in crate::builtin::IDS.iter().enumerate() {
+            let Some(text) = crate::builtin::manifest_text(id) else { continue };
+            let manifest = Manifest::parse(&text).unwrap_or_default();
+            match self.get_mut(id) {
+                Some(m) => {
+                    m.manifest_text = text;
+                    m.manifest = manifest;
+                    m.base = None;
+                    m.source = None;
+                    m.update = None;
+                }
+                None => {
+                    let m = Installed {
+                        id: (*id).to_owned(),
+                        base: None,
+                        from: BUILT_IN_FROM.into(),
+                        manifest_text: text,
+                        enabled: false,
+                        values: BTreeMap::new(),
+                        added_at: 0,
+                        installed_at: 0,
+                        source: None,
+                        update: None,
+                        checked_at: None,
+                        font_id: None,
+                        builtin: true,
+                        manifest,
+                    };
+                    self.file.modules.insert(at.min(self.file.modules.len()), m);
+                }
+            }
+        }
     }
 
     pub fn root(&self) -> &Path {
@@ -307,6 +358,10 @@ impl Registry {
     /// settings, order and added date stay (adding the same id again is how
     /// a module updates). A new one starts switched off, at the end.
     pub fn upsert(&mut self, mut new: Installed) {
+        if crate::builtin::is_builtin(&new.id) {
+            return;
+        }
+        new.builtin = false;
         new.manifest = Manifest::parse(&new.manifest_text).unwrap_or_default();
         let now = now_ms();
         new.installed_at = now;
@@ -328,9 +383,9 @@ impl Registry {
         }
     }
 
-    /// Take a module away for good, with its files.
+    /// Take a module away for good, with its files (the built-in ones stay).
     pub fn remove(&mut self, id: &str) -> Option<Installed> {
-        let i = self.file.modules.iter().position(|m| m.id == id)?;
+        let i = self.file.modules.iter().position(|m| m.id == id && !m.builtin)?;
         let _ = std::fs::remove_dir_all(self.files_dir(id));
         Some(self.file.modules.remove(i))
     }
@@ -370,6 +425,13 @@ impl Registry {
     pub fn set_value(&mut self, id: &str, key: &str, value: &str) {
         if let Some(m) = self.get_mut(id) {
             m.values.insert(key.to_owned(), value.chars().take(2000).collect());
+        }
+    }
+
+    /// A value Mochy itself keeps for a module (Monochrome's server list), not capped like typed ones.
+    pub fn set_raw_value(&mut self, id: &str, key: &str, value: &str) {
+        if let Some(m) = self.get_mut(id) {
+            m.values.insert(key.to_owned(), value.to_owned());
         }
     }
 
@@ -469,25 +531,31 @@ mod tests {
             update: None,
             checked_at: None,
             font_id: None,
+            builtin: false,
             manifest: Manifest::default(),
         }
+    }
+
+    /// The registry's own modules, without the built-in ones.
+    fn added(r: &Registry) -> Vec<&Installed> {
+        r.modules().iter().filter(|m| !m.builtin).collect()
     }
 
     #[test]
     fn persists_and_reloads() {
         let root = tmp("persist");
         let mut r = Registry::load(&root);
-        assert!(r.modules().is_empty());
+        assert!(added(&r).is_empty());
         r.upsert(module("web.lyr", Some("https://lyr.example"), r#"{"id":"lyr","name":"Lyr","resources":["lyrics"],"settings":[{"key":"k","options":["a","b"]}]}"#));
         r.upsert(module("local.midnight", None, r##"{"id":"midnight","name":"Midnight","look":{"accentColor":"#FF0000"}}"##));
         r.set_enabled("web.lyr", true);
         r.set_value("web.lyr", "k", "b");
-        r.file.modules[0].source = Some(Source::Link { base: "https://lyr.example".into(), fingerprint: fingerprint("x") });
+        r.get_mut("web.lyr").unwrap().source = Some(Source::Link { base: "https://lyr.example".into(), fingerprint: fingerprint("x") });
         r.holds_mut().insert("pureBlack".into(), Hold { own: "false".into(), wanted: "true".into() });
         r.save().unwrap();
 
         let back = Registry::load(&root);
-        let ids: Vec<&str> = back.modules().iter().map(|m| m.id.as_str()).collect();
+        let ids: Vec<&str> = added(&back).iter().map(|m| m.id.as_str()).collect();
         assert_eq!(ids, vec!["web.lyr", "local.midnight"]);
         let lyr = back.get("web.lyr").unwrap();
         assert!(lyr.enabled);
@@ -513,9 +581,9 @@ mod tests {
         ]}"#)
         .unwrap();
         let r = Registry::load(&root);
-        assert_eq!(r.modules().iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), vec!["web.a"]);
+        assert_eq!(added(&r).iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), vec!["web.a"]);
         std::fs::write(root.join(FILE_NAME), "garbage").unwrap();
-        assert!(Registry::load(&root).modules().is_empty());
+        assert!(added(&Registry::load(&root)).is_empty());
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -557,9 +625,42 @@ mod tests {
         r.nudge("local.b", 1);
         assert_eq!(r.modules()[1].id, "local.b");
         r.nudge("web.s", -1);
-        assert_eq!(r.modules()[2].id, "web.s");
+        assert_eq!(added(&r)[2].id, "web.s");
         assert!(r.remove("local.a").is_some());
         assert!(r.get("local.a").is_none());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn built_in_modules_are_always_there() {
+        let root = tmp("builtin");
+        let mut r = Registry::load(&root);
+        let ids: Vec<&str> = r.modules().iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, vec!["monochrome", "jiosaavn"]);
+        let mono = r.get("monochrome").unwrap();
+        assert!(mono.builtin && !mono.enabled, "off by default, like Android");
+        assert_eq!((mono.name(), mono.features(), mono.section()), ("Monochrome".to_owned(), vec![Feature::Songs], Section::Sources));
+        assert!(!mono.restyles());
+        // can't be removed or replaced, can be switched on, set up and moved
+        assert!(r.remove("monochrome").is_none());
+        r.upsert(module("monochrome", None, r#"{"id":"monochrome","look":{"pureBlack":"true"}}"#));
+        assert!(r.get("monochrome").unwrap().builtin);
+        r.upsert(module("web.s", Some("https://s.example"), r#"{"id":"s","name":"S","resources":["search","stream"]}"#));
+        r.set_enabled("jiosaavn", true);
+        r.set_value("jiosaavn", "quality", "96");
+        r.nudge("jiosaavn", -1);
+        r.save().unwrap();
+        let back = Registry::load(&root);
+        let ids: Vec<&str> = back.modules().iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, vec!["jiosaavn", "monochrome", "web.s"]);
+        let saavn = back.get("jiosaavn").unwrap();
+        assert!(saavn.enabled && saavn.builtin);
+        assert_eq!(saavn.values.get("quality").map(String::as_str), Some("96"));
+        assert_eq!(saavn.manifest.setting("quality").map(|s| s.options.len()), Some(3));
+        // a saved entry claiming to be built in without being one is dropped
+        std::fs::write(root.join(FILE_NAME), r#"{"modules":[{"id":"web.x","base":"https://x.example","manifest_text":"{\"id\":\"x\"}","builtin":true}]}"#).unwrap();
+        let r = Registry::load(&root);
+        assert_eq!(r.modules().iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), vec!["monochrome", "jiosaavn"]);
         let _ = std::fs::remove_dir_all(&root);
     }
 

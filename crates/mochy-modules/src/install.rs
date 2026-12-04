@@ -242,6 +242,7 @@ pub fn register(reg: &mut Registry, ready: &Ready, expected_id: Option<&str>) ->
         update: None,
         checked_at: None,
         font_id: None,
+        builtin: false,
         manifest: Manifest::default(),
     });
     reg.save().map_err(|e| CheckError::Storage(e.to_string()))?;
