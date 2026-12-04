@@ -219,6 +219,59 @@ pub async fn get_capped(url: &str, accept: &str, max_bytes: usize, timeout: Dura
     }
 }
 
+/// An answer with its headers (names lowercase), for the built-in modules.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Answer {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+impl Answer {
+    pub fn ok(&self) -> bool {
+        (200..300).contains(&self.status)
+    }
+
+    pub fn text(&self) -> String {
+        String::from_utf8_lossy(&self.body).into_owned()
+    }
+
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
+    }
+}
+
+/// GET `url` with the given request headers through the guarded client,
+/// reading at most `max_bytes` (a ranged read stops there too).
+pub async fn get_with(url: &str, headers: &[(&str, String)], max_bytes: usize, timeout: Duration) -> Result<Answer, FetchError> {
+    if !is_safe_remote_url(url) {
+        return Err(FetchError::Blocked);
+    }
+    let fut = async {
+        let mut req = client().get(url.trim());
+        for (k, v) in headers {
+            req = req.header(*k, v.as_str());
+        }
+        let mut resp = req.send().await.map_err(|e| if is_blocked_error(&e) { FetchError::Blocked } else { FetchError::Unreachable(short_error(&e)) })?;
+        let status = resp.status().as_u16();
+        let headers: Vec<(String, String)> =
+            resp.headers().iter().filter_map(|(k, v)| v.to_str().ok().map(|v| (k.as_str().to_ascii_lowercase(), v.to_owned()))).collect();
+        let mut body = Vec::new();
+        while let Some(chunk) = resp.chunk().await.map_err(|e| FetchError::Unreachable(short_error(&e)))? {
+            let room = max_bytes.saturating_sub(body.len());
+            body.extend_from_slice(&chunk[..chunk.len().min(room)]);
+            if body.len() >= max_bytes {
+                break;
+            }
+        }
+        Ok(Answer { status, headers, body })
+    };
+    match tokio::time::timeout(timeout, fut).await {
+        Ok(r) => r,
+        Err(_) => Err(FetchError::Unreachable("timed out".into())),
+    }
+}
+
 /// [`get_capped`] for a 2xx text answer.
 pub async fn get_text(url: &str, max_bytes: usize, timeout: Duration) -> Result<String, FetchError> {
     let (status, body) = get_capped(url, "application/json", max_bytes, timeout).await?;

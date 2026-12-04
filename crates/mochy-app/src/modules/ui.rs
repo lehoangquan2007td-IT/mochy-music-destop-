@@ -7,7 +7,9 @@
 //! effect and source modules as rounded rows (icon, name, status dot, what it
 //! adds, version, update pill, switch). A row opens the module's own page,
 //! which slides in over the list: banner and icon, the switch, module info,
-//! updates, its options, a test, and remove.
+//! updates, its options, a test, and remove. The modules that come with
+//! Mochy (Monochrome, JioSaavn) have the same page, with Monochrome's server
+//! list and without remove (Android `BuiltInModuleText.kt` for their text).
 
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
@@ -15,6 +17,7 @@ use std::time::Duration;
 
 use egui::{Color32, CornerRadius, Id, Pos2, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
 use mochy_core::settings::AppSettings;
+use mochy_modules::builtin::{self, monochrome};
 use mochy_modules::install::CheckError;
 use mochy_modules::manifest::FieldKind;
 use mochy_modules::registry::{Art, Feature, Installed, Section, resolve_art};
@@ -47,6 +50,8 @@ pub struct UiState {
     test_song: HashMap<String, String>,
     /// Text settings being typed, by `module/key`.
     edits: HashMap<String, String>,
+    /// Monochrome: the server link being typed.
+    pub server_link: String,
 }
 
 impl UiState {
@@ -79,6 +84,9 @@ enum Act {
     AskRemove(Option<String>),
     Remove(String),
     SetLink(String),
+    SetServerLink(String),
+    AddServer(String),
+    RemoveServer(String, String),
     CheckLink,
     CheckFile,
     Install,
@@ -127,7 +135,7 @@ pub fn page(ui: &mut Ui, s: &mut AppSettings) {
 }
 
 /// Screenshot mode (debug builds): `MOCHY_SHOTS_MODULES_AT=<name>` keeps
-/// the page scrolled to the anchor of that name (`looks`, `sources`, `options`, `test`).
+/// the page scrolled to the anchor of that name (`looks`, `sources`, `servers`, `options`, `test`).
 fn shots_anchor(ui: &mut Ui, name: &str) {
     #[cfg(debug_assertions)]
     if std::env::var_os("MOCHY_SHOTS").is_some() && std::env::var("MOCHY_SHOTS_MODULES_AT").is_ok_and(|v| v == name) {
@@ -183,6 +191,14 @@ fn run(h: &mut Hub, a: Act) {
             }
         }
         Act::SetLink(link) => h.ui.link = link,
+        Act::SetServerLink(link) => h.ui.server_link = link,
+        Act::AddServer(id) => {
+            let link = h.ui.server_link.trim().to_owned();
+            if !link.is_empty() && !h.busy.adding_server {
+                super::start_add_server(h, &id, link);
+            }
+        }
+        Act::RemoveServer(id, url) => super::remove_server(h, &id, &url),
         Act::CheckFile => super::start_check_file(h),
         Act::Install => {
             // the sheet stays up ("Adding…") until it's in
@@ -519,7 +535,51 @@ fn status_color(h: &Hub, m: &Installed) -> Color32 {
         return Color32::from_gray(110);
     }
     let nothing_here = m.features() == [Feature::Look] && !m.restyles();
-    if nothing_here || h.busy.ping.get(&m.id).is_some_and(|r| r.is_err()) { AMBER } else { GREEN }
+    let down = m.builtin && mochy_modules::SongSource::of(m).is_some_and(|s| s.down_reason().is_some());
+    if nothing_here || down || h.busy.ping.get(&m.id).is_some_and(|r| r.is_err()) { AMBER } else { GREEN }
+}
+
+// ---- the built-in modules' text (Android BuiltInModuleText.kt): translated on screen, ids and picks stay ----
+
+/// A built-in module's description, translated.
+fn builtin_description(m: &Installed) -> Option<&'static str> {
+    if !m.builtin {
+        return None;
+    }
+    Some(match m.id.as_str() {
+        builtin::MONOCHROME => tr("Lossless FLAC for every song Monochrome has, no account needed, with every Audio Lab effect"),
+        builtin::JIOSAAVN => tr("JioSaavn's catalog in AAC up to 320 kbps, no account needed. Strongest on Indian music"),
+        _ => return None,
+    })
+}
+
+fn description_of(m: &Installed) -> String {
+    builtin_description(m).map(str::to_owned).unwrap_or_else(|| m.manifest.description.clone())
+}
+
+/// A built-in module's choice label / option description, translated (codec names stay as they are).
+fn builtin_choice_text(m: &Installed, text: &str) -> String {
+    if !m.builtin {
+        return text.to_owned();
+    }
+    match text {
+        "Stream" => tr("Stream"),
+        "JioSaavn's best, 160 for the songs that don't have it" => tr("JioSaavn's best, 160 for the songs that don't have it"),
+        "Half the data, still clear" => tr("Half the data, still clear"),
+        "For slow or metered networks" => tr("For slow or metered networks"),
+        other => return other.to_owned(),
+    }
+    .to_owned()
+}
+
+/// Why a pasted Monochrome server link wasn't added, in plain words.
+pub fn server_problem_text(p: monochrome::ServerProblem) -> &'static str {
+    match p {
+        monochrome::ServerProblem::NotALink => tr("That doesn't look like a link Mochy can use. It should start with https:// and point at a public site."),
+        monochrome::ServerProblem::Unreachable => tr("Couldn't reach that link. Check it and your connection, then try again."),
+        monochrome::ServerProblem::NotAServer => tr("That isn't a Monochrome server, and no server was found on that site."),
+        monochrome::ServerProblem::AlreadyAdded => tr("That server is already on the list."),
+    }
 }
 
 fn feature_name(f: Feature) -> &'static str {
@@ -598,6 +658,9 @@ fn row(ui: &mut Ui, h: &Hub, m: &Installed, can_up: bool, can_down: bool, acts: 
     ui.painter().galley(name_pos, name_g, TEXT);
     ui.painter().circle_filled(pos2(name_pos.x + name_w + 9.0, name_pos.y + name_h / 2.0 + 1.0), 4.0, status_color(h, m));
     let mut what: Vec<String> = m.features().into_iter().map(|f| feature_name(f).to_owned()).collect();
+    if m.builtin {
+        what.push(tr("Built in").to_owned());
+    }
     what.push(format!("v{}", m.version()));
     crate::widgets::paint_text(ui, pos2(tx, r.center().y + 3.0), &what.join(" · "), egui::FontId::proportional(12.5), TEXT_DIM, max_w);
 
@@ -712,8 +775,9 @@ fn module_page(ui: &mut Ui, h: &mut Hub, id: &str, acts: &mut Vec<Act>) {
         let (d, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
         ui.painter().circle_filled(d.center(), 7.0, status_color(h, &m));
     });
-    if !m.manifest.description.is_empty() {
-        ui.label(RichText::new(&m.manifest.description).size(14.5).color(Color32::from_white_alpha(225)));
+    let description = description_of(&m);
+    if !description.is_empty() {
+        ui.label(RichText::new(description).size(14.5).color(Color32::from_white_alpha(225)));
     }
     ui.add_space(6.0);
     chips(ui, &m.features());
@@ -731,8 +795,11 @@ fn module_page(ui: &mut Ui, h: &mut Hub, id: &str, acts: &mut Vec<Act>) {
     }
     info_card(ui, h, &m, acts);
     update_card(ui, h, &m, acts);
-    if m.base.is_some() {
+    if m.base.is_some() || m.builtin {
         server_card(ui, h, &m, acts);
+    }
+    if m.builtin && m.id == builtin::MONOCHROME {
+        servers_card(ui, h, &m, acts);
     }
     options(ui, h, &m, acts);
     if m.adds(Feature::Audio) {
@@ -742,7 +809,13 @@ fn module_page(ui: &mut Ui, h: &mut Hub, id: &str, acts: &mut Vec<Act>) {
         test_card(ui, h, &m, acts);
     }
     ui.add_space(8.0);
-    remove_card(ui, h, &m, acts);
+    if m.builtin {
+        card(ui, |ui| {
+            ui.label(RichText::new(tr("This module comes with Mochy, so it can't be removed. Turn it off to stop using it.")).size(12.5).color(TEXT_DIM));
+        });
+    } else {
+        remove_card(ui, h, &m, acts);
+    }
     ui.add_space(30.0);
 }
 
@@ -840,6 +913,11 @@ fn enable_card(ui: &mut Ui, h: &Hub, m: &Installed, acts: &mut Vec<Act>) {
         let mut what: Vec<String> = Vec::new();
         for f in m.features() {
             what.push(match f {
+                Feature::Songs if m.builtin => format!(
+                    "{} {}",
+                    tr("Songs you play are looked for here first and play from it when it has them; YouTube plays the rest. The order of the song modules on the Modules page is the order they're asked in."),
+                    tr("Its songs also show up in Search under \"From modules\"."),
+                ),
                 Feature::Songs => format!("{} {}", tr("Its songs show up in Search under \"From modules\", and play from"), m.name()),
                 Feature::Lyrics => tr("Its lyrics join your lyrics sources, asked first.").into(),
                 Feature::Metadata => tr("It can tell Mochy about a song (try it with the test below).").into(),
@@ -884,8 +962,21 @@ fn info_card(ui: &mut Ui, h: &Hub, m: &Installed, acts: &mut Vec<Act>) {
         if m.added_at > 0 {
             info_line(ui, tr("Added"), &date_label(m.added_at));
         }
-        let source = if m.from.is_empty() { m.base.clone().unwrap_or_default() } else { m.from.clone() };
+        let source = if m.builtin {
+            tr("Built into Mochy").to_owned()
+        } else if m.from.is_empty() {
+            m.base.clone().unwrap_or_default()
+        } else {
+            m.from.clone()
+        };
         info_line(ui, tr("Source:"), &source);
+        if let Some(url) = builtin::source_url(&m.id).filter(|_| m.builtin) {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.label(RichText::new(tr("Code")).size(14.0).strong().color(TEXT));
+                ui.hyperlink_to(RichText::new(url.trim_start_matches("https://")).size(14.0), url);
+            });
+        }
         info_line(ui, tr("Version"), &m.version());
         if let Some(a) = &m.manifest.author {
             info_line(ui, tr("Author"), a);
@@ -952,7 +1043,10 @@ fn server_card(ui: &mut Ui, h: &Hub, m: &Installed, acts: &mut Vec<Act>) {
             acts.push(Act::Ping(m.id.clone()));
         }
         match h.busy.ping.get(&m.id) {
-            Some(Ok(())) => {
+            Some(Ok(note)) if !note.is_empty() => {
+                ui.label(RichText::new(tr("{n} servers answer.").replace("{n}", note)).size(12.5).color(GREEN));
+            }
+            Some(Ok(_)) => {
                 ui.label(RichText::new(tr("The server answers.")).size(12.5).color(GREEN));
             }
             Some(Err(e)) => {
@@ -961,11 +1055,75 @@ fn server_card(ui: &mut Ui, h: &Hub, m: &Installed, acts: &mut Vec<Act>) {
             None => {}
         }
     });
+    if m.builtin
+        && let Some(why) = mochy_modules::SongSource::of(m).and_then(|s| s.down_reason())
+    {
+        ui.label(RichText::new(format!("{} ({why})", tr("Passed over for a few minutes because it didn't answer."))).size(12.0).color(AMBER));
+    }
+}
+
+/// Monochrome's servers: its own track streamer, and ones people add off a Monochrome site.
+fn servers_card(ui: &mut Ui, h: &Hub, m: &Installed, acts: &mut Vec<Act>) {
+    shots_anchor(ui, "servers");
+    section_title(ui, tr("Servers"), Some(tr("Songs are looked for on the servers you add first, then on Monochrome's own.")));
+    card(ui, |ui| {
+        let added = monochrome::added_servers(&m.values);
+        for server in monochrome::servers(&m.values) {
+            let is_added = added.iter().any(|a| a.url == server.url);
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    let name = if server.name.is_empty() { server.url.clone() } else { server.name.clone() };
+                    ui.label(RichText::new(name).size(14.0).strong().color(TEXT));
+                    let kind = match server.kind {
+                        monochrome::Kind::Streamer => tr("Track streamer"),
+                        monochrome::Kind::Relay => tr("Audio relay"),
+                    };
+                    let mut line = format!("{} · {kind}", server.url.trim_start_matches("https://"));
+                    if !is_added {
+                        line.push_str(&format!(" · {}", tr("Built in")));
+                    }
+                    ui.label(RichText::new(line).size(12.0).color(TEXT_DIM));
+                });
+                if is_added {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if pill(ui, tr("Remove"), false, false, None).clicked() {
+                            acts.push(Act::RemoveServer(m.id.clone(), server.url.clone()));
+                        }
+                    });
+                }
+            });
+            ui.add_space(4.0);
+        }
+        ui.add_space(4.0);
+        ui.label(RichText::new(tr("Add a server: paste the link of a Monochrome server, or of a Monochrome site and Mochy finds the server it plays from.")).size(12.0).color(TEXT_DIM));
+        ui.add_space(4.0);
+        let busy = h.busy.adding_server;
+        let mut link = h.ui.server_link.clone();
+        let mut submit = false;
+        ui.horizontal(|ui| {
+            let w = (ui.available_width() - 150.0).max(140.0);
+            let r = ui.add(egui::TextEdit::singleline(&mut link).hint_text("https://…").desired_width(w).margin(vec2(10.0, 7.0)));
+            submit = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if pill(ui, if busy { tr("Checking…") } else { tr("Add server") }, !link.trim().is_empty(), busy, None).clicked() {
+                submit = true;
+            }
+        });
+        if link != h.ui.server_link {
+            acts.push(Act::SetServerLink(link));
+        }
+        if submit && !busy {
+            acts.push(Act::AddServer(m.id.clone()));
+        }
+        if let Some(e) = &h.busy.server_error {
+            ui.label(RichText::new(e).size(12.5).color(RED_SOFT));
+        }
+    });
 }
 
 /// The module's own settings (text, toggle, choice, slider).
 fn options(ui: &mut Ui, h: &mut Hub, m: &Installed, acts: &mut Vec<Act>) {
-    let settings = m.manifest.page_settings();
+    // a built-in module's quality is its own choice (Android shows it as "Stream")
+    let settings = if m.builtin { m.manifest.settings.iter().collect() } else { m.manifest.page_settings() };
     if settings.is_empty() {
         return;
     }
@@ -985,7 +1143,7 @@ fn options(ui: &mut Ui, h: &mut Hub, m: &Installed, acts: &mut Vec<Act>) {
                 }
             }
             FieldKind::Select => {
-                ui.label(RichText::new(&s.label).size(14.5).strong().color(TEXT));
+                ui.label(RichText::new(builtin_choice_text(m, &s.label)).size(14.5).strong().color(TEXT));
                 if !s.description.is_empty() {
                     ui.label(RichText::new(&s.description).size(12.0).color(TEXT_DIM));
                 }
@@ -997,7 +1155,7 @@ fn options(ui: &mut Ui, h: &mut Hub, m: &Installed, acts: &mut Vec<Act>) {
                     }
                 }
                 if let Some(o) = s.options.iter().find(|o| o.value == value && !o.description.is_empty()) {
-                    ui.label(RichText::new(&o.description).size(12.0).color(TEXT_DIM));
+                    ui.label(RichText::new(builtin_choice_text(m, &o.description)).size(12.0).color(TEXT_DIM));
                 }
             }
             FieldKind::Text => {

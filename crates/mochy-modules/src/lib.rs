@@ -15,17 +15,21 @@
 //! This crate has no UI; `mochy-app` draws the Modules page.
 
 pub mod archive;
+pub mod builtin;
 pub mod github;
 pub mod guard;
 pub mod install;
 pub mod looks;
 pub mod manifest;
 pub mod matcher;
+pub mod playback;
 pub mod registry;
 pub mod sanitize;
+pub mod sources;
 pub mod web;
 
 pub use install::{CheckError, Ready};
 pub use manifest::{FieldKind, Manifest, Setting};
 pub use registry::{Art, Feature, Installed, ModuleScript, Registry, Section, Source, Update};
+pub use sources::SongSource;
 pub use web::{CatalogTrack, ModuleStream, StreamKind, Target, TrackMetadata, TrackQuery};
