@@ -25,6 +25,8 @@ mod lyrics_extras;
 mod media_keys;
 // Mix It (custom playlist transitions)
 mod mixit;
+// Modules (Settings → Modules)
+mod modules;
 mod nav;
 mod pages;
 mod playlist_cover;

@@ -29,6 +29,13 @@ mod ui {
     pub mod pace;
 }
 
+// The Liveprog card lists the scripts of enabled audio modules; none in the demo.
+mod modules {
+    pub fn scripts() -> std::sync::Arc<Vec<mochy_modules::ModuleScript>> {
+        Default::default()
+    }
+}
+
 #[path = "../src/stream_facts.rs"]
 mod stream_facts;
 
