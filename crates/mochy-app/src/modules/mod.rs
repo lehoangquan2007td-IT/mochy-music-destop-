@@ -127,6 +127,7 @@ fn shots_registry() -> Option<Registry> {
 }
 
 static HUB: LazyLock<Mutex<Hub>> = LazyLock::new(|| {
+    #[allow(unused_mut)]
     let mut ui = ui::UiState::default();
     #[cfg(debug_assertions)]
     if std::env::var_os("MOCHY_SHOTS").is_some()

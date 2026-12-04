@@ -2027,7 +2027,10 @@ impl MochyApp {
     fn run_shots(&mut self, ctx: &egui::Context) {
         // profile screens: the state a shot needs (see `ProfileUi::debug_shot`)
         if let Some(name) = self.shots.as_mut().and_then(|s| s.prep.take()) {
+            #[cfg(debug_assertions)]
             self.profile.debug_shot(&name);
+            #[cfg(not(debug_assertions))]
+            let _ = name;
         }
         let Some(sr) = self.shots.as_mut() else { return };
         // (name, route, seconds to wait before the shot — Home waits for network/art)
