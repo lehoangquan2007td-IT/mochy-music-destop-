@@ -29,10 +29,11 @@ impl Sheet {
             *self = Sheet { pos: target, vel: 0.0 };
             return self.pos;
         }
-        let dt = ctx.input(|i| i.stable_dt).clamp(0.0, 0.05);
+        // A slow frame (a page building) mustn't make the sheet jump: cap one step at 1/30 s.
+        let dt = ctx.input(|i| i.stable_dt).clamp(0.0, 1.0 / 30.0);
         self.advance(target, dt, speed);
         if !self.settled(target) {
-            crate::ui::pace::animate(ctx);
+            crate::ui::pace::transition(ctx);
         }
         self.pos
     }

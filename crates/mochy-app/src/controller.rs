@@ -488,6 +488,24 @@ impl PlayerController {
             return;
         }
 
+        // A song from a song-source module (Settings → Modules): ask it for the stream.
+        if crate::modules::parse_song_id(&song.id).is_some() {
+            let meta = mochy_core::models::TrackMeta::from(&song);
+            let (id, duration) = (song.id.clone(), song.duration_secs);
+            svc.rt.clone().spawn(async move {
+                let result = crate::modules::resolve_stream(id, meta).await.map(|st| Prepared {
+                    source: TrackSource::Remote {
+                        url: st.url,
+                        headers: if st.headers.is_empty() { vec![("User-Agent".into(), "Mochy".into())] } else { st.headers },
+                    },
+                    info: TrackInfo { duration_secs: duration, video_id: None, replay_gain_db: None, replay_peak: None },
+                    loudness_db: None,
+                    format: Some(st.quality_label),
+                });
+                svc.bus.send(AppMsg::Prepared { generation, uid, result });
+            });
+            return;
+        }
         let Some(video_id) = song.video_id.clone() else {
             self.state = PlayState::Error("song has no source".into());
             return;
@@ -503,6 +521,18 @@ impl PlayerController {
         }
         let quality = self.cfg.quality;
         let s2 = song.clone();
+        // A song module is on (Settings → Modules): the first one that has the song plays it, YouTube the rest.
+        if crate::modules::playback::active() {
+            let rt = svc.rt.clone();
+            rt.spawn(async move {
+                let r = crate::modules::playback::resolve(svc.clone(), s2.clone(), quality).await;
+                if let Err(e) = &r {
+                    tracing::warn!("resolve_stream failed: {e}");
+                }
+                svc.bus.send(AppMsg::Prepared { generation, uid, result: r.map(|st| prepared_from_stream(st, &s2)) });
+            });
+            return;
+        }
         svc.ytm_call(
             "resolve_stream",
             move |c| async move { c.resolve_stream(&video_id, quality).await },
@@ -556,6 +586,18 @@ impl PlayerController {
     }
 
     fn on_track_failed(&mut self, err: String) {
+        // a song module's stream that won't play: the same song again, from the next module or YouTube
+        if let Some(vid) = self.current().and_then(|s| s.video_id.clone())
+            && !self.current().is_some_and(Song::is_local)
+            && crate::modules::playback::stream_failed(&vid)
+        {
+            tracing::warn!("module stream failed ({err}); falling back");
+            self.prefetch.remove(&vid);
+            self.prefetch_requested.remove(&vid);
+            let autoplay = self.want_play;
+            self.start_current(autoplay);
+            return;
+        }
         self.loaded_uid = None;
         self.awaiting_engine = false;
         self.state = PlayState::Error(err.clone());
@@ -640,8 +682,14 @@ impl PlayerController {
                 if channels == 1 {
                     s.push_str(" mono");
                 }
-                self.format = Some(match self.format.take() {
-                    Some(f) if f.contains("kbps") => format!("{f} · {s}"),
+                let from = self.current().and_then(|c| c.video_id.as_deref()).and_then(crate::modules::playback::playing_from);
+                self.format = Some(match (self.format.take(), from) {
+                    // "via Monochrome": where a song module's stream comes from stays on the badge
+                    (f, Some(from)) => match f.as_deref().filter(|f| f.contains("kbps")).and_then(|f| f.split(" · ").next()) {
+                        Some(rate) => format!("{rate} · {s} · {}", from.name),
+                        None => format!("{s} · {}", from.name),
+                    },
+                    (Some(f), None) if f.contains("kbps") => format!("{f} · {s}"),
                     _ => s,
                 });
             }
@@ -731,9 +779,17 @@ impl PlayerController {
         let Some(svc) = self.svc.clone() else { return };
         let quality = self.cfg.quality;
         let rt = svc.rt.clone();
+        let via_modules = crate::modules::playback::active().then(|| next.song.clone());
         rt.spawn(async move {
-            let Ok(c) = svc.ytm().await else { return };
-            match c.resolve_stream(&vid, quality).await {
+            // the next song is looked up the way it will play: song modules first when one is on
+            let resolved = match via_modules {
+                Some(song) => crate::modules::playback::resolve(svc.clone(), song, quality).await,
+                None => {
+                    let Ok(c) = svc.ytm().await else { return };
+                    c.resolve_stream(&vid, quality).await.map_err(|e| e.to_string())
+                }
+            };
+            match resolved {
                 Ok(stream) => {
                     tracing::debug!(%vid, "prefetched next stream");
                     svc.bus.send(AppMsg::Prefetched { video_id: vid, stream });
@@ -923,7 +979,11 @@ impl PlayerController {
 
 fn prepared_from_stream(st: StreamResult, song: &Song) -> Prepared {
     crate::stream_facts::note_stream(song.video_id.as_deref(), &st);
-    let format = Some(format_label(&st));
+    let mut format = format_label(&st);
+    if let Some(from) = song.video_id.as_deref().and_then(crate::modules::playback::playing_from).filter(|f| f.name == st.client) {
+        format = format!("{format} · {}", from.name);
+    }
+    let format = Some(format);
     Prepared {
         info: TrackInfo {
             duration_secs: song.duration_secs,
@@ -1042,6 +1102,25 @@ mod tests {
         c.on_prepared(generation, uid, Err("no stream".into()));
         assert_eq!(c.queue.current_index(), Some(1));
         assert_eq!(c.state, PlayState::Loading);
+    }
+
+    #[test]
+    fn a_module_stream_that_fails_is_retried_before_skipping() {
+        use crate::modules::playback::{PlayingFrom, set_from};
+        let mut c = ctl();
+        let ids = ["ctl-module-a", "ctl-module-b", "ctl-module-c"];
+        c.play_songs(ids.iter().map(|v| Song::remote(*v, "Song")).collect(), 0, false);
+        load_and_play(&mut c);
+        set_from(ids[0], Some(PlayingFrom { module_id: "monochrome".into(), name: "Monochrome".into(), quality: "FLAC".into() }));
+        // the module's stream breaks: the same song is loaded again (from the next provider)
+        c.on_engine(Event::Error("decode error".into()));
+        assert_eq!(c.queue.current_index(), Some(0));
+        assert_eq!(c.state, PlayState::Loading);
+        assert!(c.want_play);
+        // that one (YouTube) breaking too skips as usual
+        load_and_play(&mut c);
+        c.on_engine(Event::Error("decode error".into()));
+        assert_eq!(c.queue.current_index(), Some(1));
     }
 
     #[test]

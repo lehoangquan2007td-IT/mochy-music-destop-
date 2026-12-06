@@ -767,6 +767,147 @@ pub fn search_response(json: &Value) -> SearchResults {
     results
 }
 
+/// Title YTM gives a top-result card when it has no header.
+pub const TOP_RESULT_TITLE: &str = "Top result";
+/// Title of a list shelf without a title.
+pub const OTHER_RESULTS_TITLE: &str = "Other results";
+
+/// A section of the search page: its title, the items in YTM's order and,
+/// parallel to them, each item's byline — the artists of an album, the
+/// maker of a playlist (models without such a field keep it here).
+#[derive(Debug, Clone, Default)]
+pub struct SearchSection {
+    pub title: String,
+    pub items: Vec<ShelfItem>,
+    pub bylines: Vec<Option<String>>,
+}
+
+impl SearchSection {
+    fn push(&mut self, item: ShelfItem, byline: Option<String>) {
+        if !self.items.iter().any(|i| shelf_item_id(i) == shelf_item_id(&item)) {
+            self.items.push(item);
+            self.bylines.push(byline);
+        }
+    }
+}
+
+/// One page of a filtered search: items, bylines (parallel) and the next
+/// page's token.
+#[derive(Debug, Clone, Default)]
+pub struct SearchPage {
+    pub items: Vec<ShelfItem>,
+    pub bylines: Vec<Option<String>>,
+    pub next: Option<String>,
+}
+
+/// "A, B" from the artist part of a subtitle line (None when empty).
+fn byline_of(segs: &[Vec<&Value>]) -> Option<String> {
+    let names: Vec<String> = analyze_segments(segs).artists.into_iter().map(|a| a.name).collect();
+    (!names.is_empty()).then(|| names.join(", "))
+}
+
+fn row_entry(row: &Value) -> Option<(ShelfItem, Option<String>)> {
+    let r = row.get("musicResponsiveListItemRenderer")?;
+    let item = list_item(r)?;
+    Some((item, byline_of(&list_item_segments(r))))
+}
+
+/// The unfiltered search page as YTM lays it out (Kotlin `searchSummary`):
+/// the top-result card (titled by its header, "Top result" otherwise) with
+/// the rows under it, every titled list shelf in order, then the loose rows
+/// of the newer layout grouped into "Songs", "Videos", "Albums", "Artists"
+/// and "Playlists". Items keep YTM's order; repeats inside a shelf are dropped.
+pub fn search_summary(json: &Value) -> Vec<SearchSection> {
+    let mut shelves: Vec<SearchSection> = Vec::new();
+    let mut flat = SearchSection::default();
+    let rows_of = |v: &Value| v.as_array().map(|a| a.to_vec()).unwrap_or_default();
+    for section in search_sections(json) {
+        if let Some(card) = section.get("musicCardShelfRenderer") {
+            let header = nav_text(&card["header"]["musicCardShelfHeaderBasicRenderer"]["title"]);
+            let title = if header.trim().is_empty() { TOP_RESULT_TITLE.to_string() } else { header };
+            let mut sec = SearchSection { title, ..Default::default() };
+            let top = card_item(card);
+            // An artist card's songs leave the artist out: the card itself is the artist.
+            let card_artist = match &top {
+                Some(ShelfItem::Artist(a)) => Some(ArtistRef::with_id(a.id.clone(), a.name.clone())),
+                _ => None,
+            };
+            if let Some(t) = top {
+                sec.push(t, byline_of(&split_runs(runs(&card["subtitle"]))));
+            }
+            for row in rows_of(&card["contents"]) {
+                if let Some((mut item, byline)) = row_entry(&row) {
+                    if let (ShelfItem::Song(s), Some(a)) = (&mut item, &card_artist)
+                        && s.artists.is_empty()
+                    {
+                        s.artists.push(a.clone());
+                    }
+                    sec.push(item, byline);
+                }
+            }
+            if !sec.items.is_empty() {
+                shelves.push(sec);
+            }
+        } else if let Some(shelf) = section.get("musicShelfRenderer") {
+            let t = nav_text(&shelf["title"]);
+            let title = if t.trim().is_empty() { OTHER_RESULTS_TITLE.to_string() } else { t };
+            let mut sec = SearchSection { title, ..Default::default() };
+            for row in rows_of(&shelf["contents"]) {
+                if let Some((item, byline)) = row_entry(&row) {
+                    sec.push(item, byline);
+                }
+            }
+            if !sec.items.is_empty() {
+                shelves.push(sec);
+            }
+        } else if let Some(s) = section.get("itemSectionRenderer") {
+            for row in rows_of(&s["contents"]) {
+                if let Some((item, byline)) = row_entry(&row) {
+                    flat.push(item, byline);
+                }
+            }
+        }
+    }
+    type Pick = fn(&ShelfItem) -> bool;
+    let groups: [(&str, Pick); 5] = [
+        ("Songs", |i| matches!(i, ShelfItem::Song(s) if !s.is_video)),
+        ("Videos", |i| matches!(i, ShelfItem::Song(s) if s.is_video)),
+        ("Albums", |i| matches!(i, ShelfItem::Album(_))),
+        ("Artists", |i| matches!(i, ShelfItem::Artist(_))),
+        ("Playlists", |i| matches!(i, ShelfItem::Playlist(_))),
+    ];
+    for (title, pick) in groups {
+        let mut sec = SearchSection { title: title.to_string(), ..Default::default() };
+        for (item, byline) in flat.items.iter().zip(&flat.bylines) {
+            if pick(item) {
+                sec.push(item.clone(), byline.clone());
+            }
+        }
+        if !sec.items.is_empty() {
+            shelves.push(sec);
+        }
+    }
+    shelves
+}
+
+/// One page of a filtered search (or of its continuation): the items of the
+/// result shelf in order (repeats dropped) and the next page's token. No
+/// token once a page comes back empty, so paging always ends.
+pub fn search_page(json: &Value) -> SearchPage {
+    let mut sec = SearchSection::default();
+    let rows = search_sections(json)
+        .iter()
+        .find_map(|s| s["musicShelfRenderer"]["contents"].as_array())
+        .or_else(|| json["continuationContents"]["musicShelfContinuation"]["contents"].as_array());
+    for row in rows.map(|a| a.as_slice()).unwrap_or(&[]) {
+        if let Some((item, byline)) = row_entry(row) {
+            sec.push(item, byline);
+        }
+    }
+    let next = if sec.items.is_empty() { None } else { search_continuation(json) };
+    SearchPage { items: sec.items, bylines: sec.bylines, next }
+}
+
 /// Continuation token of a filtered search's song shelf.
 pub fn search_continuation(json: &Value) -> Option<String> {
     for section in search_sections(json) {

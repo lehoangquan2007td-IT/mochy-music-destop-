@@ -45,17 +45,48 @@ impl LibTab {
     }
 }
 
+/// The pages of the settings list, in the Android app's order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SettingsPage {
+    Playback,
+    NowPlaying,
+    Behaviour,
+    Customisation,
+    Storage,
+    Integrations,
+    Modules,
+    About,
+}
+
+impl SettingsPage {
+    pub const ALL: [SettingsPage; 8] = [
+        SettingsPage::Playback,
+        SettingsPage::NowPlaying,
+        SettingsPage::Behaviour,
+        SettingsPage::Customisation,
+        SettingsPage::Storage,
+        SettingsPage::Integrations,
+        SettingsPage::Modules,
+        SettingsPage::About,
+    ];
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Route {
     Home,
     Search,
+    /// Results of a search (Android `search/{query}`).
+    SearchResults(String),
     Library(LibTab),
     LocalPlaylist(String),
     Album(String),
     Artist(String),
     Playlist(String),
     AudioLab,
+    /// The settings list (Android `MochySettingsScreen`).
     Settings,
+    /// One page of the settings list (on a wide window it opens beside the list).
+    SettingsPage(SettingsPage),
     // ---- library/explore/stats ----
     Explore,
     MoodsGenres,
@@ -74,6 +105,10 @@ pub enum Route {
     // ---- taste (page) ----
     /// "Your taste" profile page.
     Taste,
+    // ---- profile ----
+    /// The Mochy page (Android `ProfileScreen`): the profile ID card, the
+    /// profile page opening out of it, listening time, about, settings.
+    Mochy,
 }
 
 impl Route {
@@ -81,13 +116,14 @@ impl Route {
     pub fn section(&self) -> u8 {
         match self {
             Route::Home | Route::Album(_) | Route::Artist(_) | Route::Playlist(_) | Route::ArtistMore { .. } | Route::HomeSection(_) => 0,
-            Route::Search => 1,
+            Route::Search | Route::SearchResults(_) => 1,
             Route::Library(_) | Route::LocalPlaylist(_) | Route::LibraryArtist(_) | Route::LibraryAlbum(_) => 2,
             Route::AudioLab => 3,
-            Route::Settings => 4,
+            Route::Settings | Route::SettingsPage(_) => 4,
             Route::Explore | Route::MoodsGenres | Route::Charts | Route::NewReleases | Route::Browse { .. } => 5,
             Route::Stats => 6,
             Route::Taste => 7,
+            Route::Mochy => 8,
         }
     }
 }
@@ -123,6 +159,16 @@ impl Nav {
     /// Replace the current route without adding history (tab switches).
     pub fn replace(&mut self, r: Route) {
         self.stack[self.pos] = r;
+    }
+
+    /// Position in the history (grows going forward, shrinks going back).
+    pub fn pos(&self) -> usize {
+        self.pos
+    }
+
+    /// The route before the current one, if any.
+    pub fn previous(&self) -> Option<&Route> {
+        self.pos.checked_sub(1).map(|i| &self.stack[i])
     }
 
     pub fn can_back(&self) -> bool {

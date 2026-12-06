@@ -73,6 +73,8 @@ struct Registry {
     playback: PlaybackFacts,
     now: Option<Song>,
     volume: f32,
+    /// Songs whose stream comes from a song module: video id → (module name, quality).
+    modules: Vec<(String, (String, String))>,
     /// Changes asked for by pages that only see the Audio Lab settings.
     want_youtube_normalization: Option<bool>,
     want_quality: Option<AudioQuality>,
@@ -94,6 +96,19 @@ pub fn note_stream(video_id: Option<&str>, st: &StreamResult) {
         r.streams.push((id.to_string(), facts));
         if r.streams.len() > 8 {
             r.streams.remove(0);
+        }
+    });
+}
+
+/// A song's stream comes from a song module (`Some((name, quality))`), or not any more.
+pub fn note_module(video_id: &str, from: Option<(String, String)>) {
+    with(|r| {
+        r.modules.retain(|(v, _)| v != video_id);
+        if let Some(f) = from {
+            r.modules.push((video_id.to_string(), f));
+            if r.modules.len() > 16 {
+                r.modules.remove(0);
+            }
         }
     });
 }
@@ -172,11 +187,18 @@ pub struct Snapshot {
     pub output: Option<OutputFormat>,
     pub lab: Option<AudioLab>,
     pub playback: PlaybackFacts,
+    /// The song module the stream comes from ("Monochrome", "AAC 320"…), `None` for YouTube / files.
+    pub module: Option<(String, String)>,
 }
 
 pub fn snapshot(song: Option<&Song>, volume: f32) -> Snapshot {
     let output = current_output();
     with(|r| {
+        let module = song
+            .filter(|s| s.local_path.is_none())
+            .and_then(|s| s.video_id.as_deref())
+            .and_then(|v| r.modules.iter().rev().find(|(id, _)| id == v))
+            .map(|(_, f)| f.clone());
         let stream = song
             .and_then(|s| s.video_id.as_deref())
             .and_then(|v| r.streams.iter().rev().find(|(id, _)| id == v))
@@ -192,6 +214,7 @@ pub fn snapshot(song: Option<&Song>, volume: f32) -> Snapshot {
             output,
             lab: r.lab.clone(),
             playback: r.playback.clone(),
+            module,
         }
     })
 }
@@ -314,6 +337,10 @@ pub fn badge(s: &Snapshot, with_rate: bool) -> Option<String> {
             out.push_str(&format!(" {b}-bit"));
         }
     }
+    // where a song module's stream comes from ("FLAC · 44.1 kHz 16-bit · Monochrome")
+    if let Some((name, _)) = &s.module {
+        out.push_str(&format!(" · {name}"));
+    }
     Some(out)
 }
 
@@ -357,7 +384,7 @@ fn format_card(s: &Snapshot) -> StatCard {
         if let Some(c) = st.codecs.as_deref().filter(|c| !c.is_empty()) {
             lines.push(line(tr("Codec string"), c.to_string()));
         }
-        if !st.client.is_empty() {
+        if !st.client.is_empty() && s.module.is_none() {
             lines.push(line(tr("Client"), st.client.clone()));
         }
         if let Some(l) = st.loudness_db {
@@ -369,6 +396,8 @@ fn format_card(s: &Snapshot) -> StatCard {
     }
     if s.local {
         lines.push(line(tr("Source"), tr("Local file")));
+    } else if let Some((name, quality)) = &s.module {
+        lines.push(line(tr("Source"), format!("{name} · {quality}")));
     } else if st.is_some() {
         lines.push(line(tr("Source"), "YouTube Music"));
     }
@@ -538,6 +567,7 @@ mod tests {
             }),
             lab: Some(AudioLab::default()),
             playback: PlaybackFacts::default(),
+            module: None,
         }
     }
 
@@ -575,6 +605,20 @@ mod tests {
         assert_eq!(badge(&s, false).as_deref(), Some("OPUS 160 kbps"));
         // Nothing known: no cards at all.
         assert!(cards(&Snapshot::default()).is_empty());
+    }
+
+    #[test]
+    fn a_song_module_stream_says_where_it_comes_from() {
+        let mut s = snap();
+        s.stream = Some(StreamFacts { client: "Monochrome".into(), mime_type: "audio/flac".into(), codecs: Some("flac".into()), ..Default::default() });
+        s.decoder = Some(DecoderFacts { codec: "flac".into(), sample_rate: 44_100, channels: 2, bits_per_sample: Some(16) });
+        s.module = Some(("Monochrome".into(), "FLAC".into()));
+        assert_eq!(badge(&s, true).as_deref(), Some("FLAC · 44.1 kHz 16-bit · Monochrome"));
+        let c = cards(&s);
+        assert_eq!(c[0].title, ".Flac");
+        assert!(c[0].lines.iter().any(|l| l.1 == "Monochrome · FLAC"));
+        assert!(c[0].lines.iter().any(|l| l.1 == "16-bit"), "lossless: bit depth shown");
+        assert!(!c[0].lines.iter().any(|l| l.1 == "YouTube Music"));
     }
 
     #[test]

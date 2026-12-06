@@ -310,8 +310,11 @@ pub fn expanded(ui: &mut Ui, cx: &mut Ctx, now: &NowInfo, d: &SideData, tab: &mu
     crate::pages::player_styles::paint_backdrop(ui, cx, now, rect, grad);
 
     // ---- top bar ---------------------------------------------------------------
-    let topbar = Rect::from_min_size(rect.min + vec2(16.0, 12.0), vec2(rect.width() - 32.0, 40.0));
+    // (empty space up here moves the window; the caption buttons own the corner)
+    crate::ui::window_chrome::drag_area(ui, Rect::from_min_size(rect.min, vec2(rect.width(), crate::ui::window_chrome::DRAG_H + 8.0)), "now_playing");
+    let topbar = Rect::from_min_size(rect.min + vec2(16.0, 12.0), vec2(rect.width() - 16.0 - crate::ui::window_chrome::reserved_width(), 40.0));
     in_rect(ui, topbar, Layout::left_to_right(Align::Center), |ui| {
+        ui.style_mut().interaction.selectable_labels = false;
         if icons::icon_button(ui, Icon::Collapse, 36.0, false, cx.accent).on_hover_text(tr("Close (Esc)")).clicked() {
             cx.act(Action::SetNowPlaying(false));
         }

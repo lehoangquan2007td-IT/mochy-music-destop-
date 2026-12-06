@@ -7,6 +7,7 @@
 //! (`crate::account::home_extras`).
 
 use egui::{RichText, Ui};
+use mochy_core::settings::HomeStyle;
 
 use super::{Data, NowInfo};
 use crate::actions::{Action, Ctx};
@@ -24,9 +25,17 @@ pub fn show(ui: &mut Ui, cx: &mut Ctx, data: &Data, st: &BrowseState, now: &NowI
         super::home_hero::listening_label(ui, &line);
     }
 
-    // Radio (what is playing, on a turntable) + recommendations.
+    // The top of Home in the style picked in Settings → Customisation:
+    // radio (what is playing, on a turntable) + recommendations, "Start
+    // listening" songs, or "Hop in" tiles of your playlists.
+    let style = crate::ui::customisation::home_style();
+    let mut listen_now_took: Option<&str> = None;
     if st.home.selected.is_none() {
-        super::home_hero::show(ui, cx, now, grad, data, st);
+        match style {
+            HomeStyle::Mochyy => super::home_hero::show(ui, cx, now, grad, data, st),
+            HomeStyle::ListenNow => listen_now_took = listen_now(ui, cx, data, st),
+            HomeStyle::HopIn => hop_in(ui, cx, data, st),
+        }
     }
 
     // Mood chips.
@@ -78,7 +87,7 @@ pub fn show(ui: &mut Ui, cx: &mut Ctx, data: &Data, st: &BrowseState, now: &NowI
 
     if st.home.selected.is_none() {
         let lib = &st.lib;
-        if !lib.quick_picks.is_empty() && yt_quick.is_none() {
+        if !lib.quick_picks.is_empty() && yt_quick.is_none() && listen_now_took != Some("quick") {
             if shelves::section_header(ui, cx, tr("Quick picks"), None, None, true) {
                 cx.act(Action::Navigate(Route::HomeSection("quick_picks".into())));
             }
@@ -86,7 +95,7 @@ pub fn show(ui: &mut Ui, cx: &mut Ctx, data: &Data, st: &BrowseState, now: &NowI
             ui.add_space(12.0);
         }
         let recent = if lib.recent_songs.is_empty() { &data.history } else { &lib.recent_songs };
-        if !recent.is_empty() {
+        if !recent.is_empty() && listen_now_took != Some("recent") {
             if shelves::section_header(ui, cx, tr("Recently played"), None, None, true) {
                 cx.act(Action::Navigate(Route::HomeSection("recent".into())));
             }
@@ -156,6 +165,100 @@ fn card_row(ui: &mut Ui, cx: &mut Ctx, songs: &std::sync::Arc<Vec<mochy_core::mo
         });
     });
     ui.add_space(12.0);
+}
+
+/// Home style "Listen now" (Android `HomeStyle.LISTEN_NOW`): "Start
+/// listening" over a grid of songs to pick up — the recently played ones,
+/// else the quick picks. Returns which list it used (that shelf is then not
+/// repeated below).
+fn listen_now(ui: &mut Ui, cx: &mut Ctx, data: &Data, st: &BrowseState) -> Option<&'static str> {
+    let recent = if st.lib.recent_songs.is_empty() { &data.history } else { &st.lib.recent_songs };
+    let (list, took) = if !recent.is_empty() {
+        (recent, "recent")
+    } else if !st.lib.quick_picks.is_empty() {
+        (&st.lib.quick_picks, "quick")
+    } else {
+        return None;
+    };
+    if shelves::section_header(ui, cx, tr("Start listening"), None, None, true) {
+        cx.act(Action::Navigate(Route::HomeSection(if took == "recent" { "recent" } else { "quick_picks" }.into())));
+    }
+    shelves::song_grid(ui, cx, list, None, 3, "home_listen_now", true);
+    ui.add_space(14.0);
+    Some(took)
+}
+
+/// Home style "Hop in" (Android `HomeStyle.HOP_IN`): two rows of tiles to
+/// jump back into — liked songs and your playlists, topped up with songs you
+/// played lately.
+fn hop_in(ui: &mut Ui, cx: &mut Ctx, data: &Data, st: &BrowseState) {
+    enum Tile<'a> {
+        Liked,
+        Playlist(&'a mochy_core::models::Playlist),
+        Song(usize),
+    }
+    let w = ui.available_width();
+    let cols = ((w + 10.0) / 270.0).floor().clamp(2.0, 4.0) as usize;
+    let recent = if st.lib.recent_songs.is_empty() { &data.history } else { &st.lib.recent_songs };
+    let mut tiles: Vec<Tile> = Vec::new();
+    if !data.liked.is_empty() {
+        tiles.push(Tile::Liked);
+    }
+    tiles.extend(data.playlists.iter().map(Tile::Playlist));
+    tiles.extend((0..recent.len()).map(Tile::Song));
+    tiles.truncate(cols * 2);
+    if tiles.is_empty() {
+        return;
+    }
+    shelves::section_header(ui, cx, tr("Hop in"), None, None, false);
+    let gap = 10.0;
+    let tile_w = (w - gap * (cols as f32 - 1.0)) / cols as f32;
+    let h = 58.0;
+    for row in tiles.chunks(cols) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            for t in row {
+                let (title, src) = match t {
+                    Tile::Liked => (tr("Liked songs").to_owned(), data.liked.first().and_then(crate::images::song_src)),
+                    Tile::Playlist(p) => (
+                        p.name.clone(),
+                        p.thumbnail_url
+                            .clone()
+                            .filter(|u| !u.is_empty())
+                            .map(crate::images::ImageSrc::Url)
+                            .or_else(|| data.playlist_songs.get(&p.id).and_then(|l| l.first()).and_then(crate::images::song_src)),
+                    ),
+                    Tile::Song(i) => (recent[*i].title.clone(), crate::images::song_src(&recent[*i])),
+                };
+                let (rect, resp) = ui.allocate_exact_size(egui::vec2(tile_w, h), egui::Sense::click());
+                if ui.is_rect_visible(rect) {
+                    let hover = ui.ctx().animate_bool_with_time(resp.id.with("hover"), resp.hovered(), 0.12);
+                    let r = cx.radius.clamp(0.0, 16.0);
+                    let fill = widgets::lerp_color(widgets::SURFACE_2, widgets::SURFACE_3, hover);
+                    ui.painter().rect_filled(rect, r, fill);
+                    let art = egui::Rect::from_min_size(rect.min, egui::vec2(h, h));
+                    let tex = src.as_ref().and_then(|s| cx.images.get(s, crate::images::THUMB_PX));
+                    widgets::paint_artwork(ui, art, tex.as_ref(), r);
+                    let font = crate::ui::theme::semibold(ui.ctx(), 14.0);
+                    let g = widgets::galley_trunc(ui, &title, font, widgets::TEXT, rect.width() - h - 24.0);
+                    ui.painter().galley(egui::pos2(art.right() + 12.0, rect.center().y - g.size().y / 2.0), g, widgets::TEXT);
+                }
+                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    match t {
+                        Tile::Liked => cx.act(Action::Navigate(Route::Library(crate::nav::LibTab::Liked))),
+                        Tile::Playlist(p) => {
+                            let id = p.browse_id.clone().unwrap_or_else(|| p.id.clone());
+                            let route = if id.starts_with("LP") { Route::LocalPlaylist(id) } else { Route::Playlist(id) };
+                            cx.act(Action::Navigate(route));
+                        }
+                        Tile::Song(i) => cx.act(Action::PlayList { songs: recent.clone(), start: *i, shuffle: false }),
+                    }
+                }
+            }
+        });
+        ui.add_space(gap - ui.spacing().item_spacing.y);
+    }
+    ui.add_space(18.0);
 }
 
 /// Time-of-day greeting from the local clock.

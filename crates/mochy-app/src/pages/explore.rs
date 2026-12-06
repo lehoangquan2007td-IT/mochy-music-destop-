@@ -175,6 +175,12 @@ pub fn browse_page(ui: &mut Ui, cx: &mut Ctx, st: &BrowseState, route: &Route) {
         widgets::loading(ui, tr("Loading…"));
         return;
     };
+    // Mood & genre pages (opened from the search tiles) look like the Android genre page.
+    if super::search::genre::is_genre(route) {
+        let bg = ui.visuals().panel_fill;
+        super::search::genre::page(ui, cx, slot, st.community.get(&key), bg, |cx| retry(cx, &key));
+        return;
+    }
     let page = &slot.page;
     let title = if page.title.is_empty() { route_title(route) } else { page.title.clone() };
     if !title.is_empty() {

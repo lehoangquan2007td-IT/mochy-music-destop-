@@ -278,7 +278,7 @@ async fn download_inner(bus: &Bus, info: &ReleaseInfo, id: u64, cancel: &AtomicB
         )
     })?;
 
-    let updates_dir = mochy_storage::cache_dir().join("updates");
+    let updates_dir = mochy_storage::base_cache_dir().join("updates");
     std::fs::create_dir_all(&updates_dir).map_err(|e| format!("create updates cache dir: {e}"))?;
     let zip_path = updates_dir.join(&info.asset_name);
 
@@ -437,7 +437,7 @@ pub fn launched_after_update() -> bool {
 }
 
 fn error_file() -> PathBuf {
-    mochy_storage::cache_dir().join("update_error.txt")
+    mochy_storage::base_cache_dir().join("update_error.txt")
 }
 
 /// Error left by a failed update helper run (read once, then deleted).
@@ -451,7 +451,7 @@ pub fn take_last_error() -> Option<String> {
 
 /// The helper runs before logging is set up, so it appends to its own log.
 fn helper_log(msg: &str) {
-    let dir = mochy_storage::cache_dir();
+    let dir = mochy_storage::base_cache_dir();
     let _ = std::fs::create_dir_all(&dir);
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("update.log")) {
         let secs = std::time::SystemTime::now()
@@ -521,7 +521,7 @@ fn apply_update_and_relaunch(old_pid: u32, target_exe: &Path, expected: Option<&
         }
         Err(e) => {
             helper_log(&format!("update failed: {e}"));
-            let _ = std::fs::create_dir_all(mochy_storage::cache_dir());
+            let _ = std::fs::create_dir_all(mochy_storage::base_cache_dir());
             let _ = std::fs::write(error_file(), e);
             1
         }
@@ -618,7 +618,7 @@ fn cleanup_after_update() {
     }
     // Staging folder: the helper exe inside it is exiting right now.
     remove_with_retry(&app_dir.join(STAGING_DIR), true);
-    let _ = std::fs::remove_dir_all(mochy_storage::cache_dir().join("updates"));
+    let _ = std::fs::remove_dir_all(mochy_storage::base_cache_dir().join("updates"));
 }
 
 #[cfg(test)]

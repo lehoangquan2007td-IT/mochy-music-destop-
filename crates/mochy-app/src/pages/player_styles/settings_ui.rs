@@ -1,6 +1,6 @@
-//! Settings → Now Playing and Settings → Motion & glass (port of Android
-//! `NowPlayingSettingsScreen`, the player selector and the customisation
-//! screen's motion / blur / accent switches).
+//! Settings → Now Playing (port of Android `NowPlayingSettingsScreen` and
+//! the player selector). Motion, glass and accent moved to Settings →
+//! Customisation (`crate::ui::customisation`).
 
 use egui::{Align2, Color32, CornerRadius, FontId, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
 use mochy_core::player_look::{BedsideFace, CoverShape, PlayerBackground, PlayerStyle, WheelTheme};
@@ -225,52 +225,6 @@ pub fn cover_zoom_row(ui: &mut Ui, pl: &mut mochy_core::player_look::PlayerLook)
     hint(ui, tr("Slide left to see the whole cover"));
 }
 
-const ACCENTS: [u32; 8] = [0x8E8E8E, 0xF28BA8, 0xF2A46B, 0xF2D46B, 0x8FD98B, 0x6BBAF2, 0x8C9EF2, 0xB98CF2];
-
-/// Settings → Motion & glass: animations, their speed, glass and accent swatches.
-pub fn appearance_section(ui: &mut Ui, s: &mut AppSettings) {
-    // Screenshot automation: `MOCHY_SHOTS_SETTINGS=player` scrolls here.
-    if std::env::var_os("MOCHY_SHOTS").is_some() && std::env::var("MOCHY_SHOTS_SETTINGS").is_ok_and(|v| v == "player") {
-        ui.scroll_to_cursor(Some(egui::Align::TOP));
-    }
-    group(ui, tr("Motion & glass"), |ui| {
-        ui.checkbox(&mut s.player.animations, tr("Animations"));
-        ui.add_enabled_ui(s.player.animations, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(tr("Animation speed"));
-                ui.add(egui::Slider::new(&mut s.appearance.animation_speed, 0.25..=4.0).logarithmic(true).suffix("×").fixed_decimals(2));
-                if (s.appearance.animation_speed - 1.0).abs() > 1e-3 && ui.small_button(tr("Reset")).clicked() {
-                    s.appearance.animation_speed = 1.0;
-                }
-            });
-        });
-        let mut glass = !s.appearance.disable_blur;
-        if ui.checkbox(&mut glass, tr("Glass effects (frosted cover backgrounds)")).changed() {
-            s.appearance.disable_blur = !glass;
-        }
-        hint(ui, tr("Turn glass off on slow GPUs: the player backgrounds are drawn flat."));
-        ui.horizontal_wrapped(|ui| {
-            ui.label(tr("Accent"));
-            for c in ACCENTS {
-                let col = Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8);
-                let selected = !s.appearance.dynamic_theme && s.appearance.selected_theme_color == Some(c);
-                let (r, resp) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
-                ui.painter().circle_filled(r.center(), 10.0, col);
-                if selected {
-                    ui.painter().circle_stroke(r.center(), 12.0, Stroke::new(2.0, Color32::WHITE));
-                }
-                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                    s.appearance.dynamic_theme = false;
-                    s.appearance.selected_theme_color = Some(c);
-                }
-            }
-            if ui.selectable_label(s.appearance.dynamic_theme, tr("From artwork")).clicked() {
-                s.appearance.dynamic_theme = true;
-            }
-        });
-    });
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -284,7 +238,6 @@ mod tests {
             let mut out = ctx.run_ui(Default::default(), |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     now_playing_section(ui, &mut s);
-                    appearance_section(ui, &mut s);
                 });
             });
             out.textures_delta.clear();

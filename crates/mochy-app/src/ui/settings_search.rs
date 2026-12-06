@@ -63,6 +63,16 @@ pub fn set_query(ctx: &egui::Context, q: &str) {
     });
 }
 
+/// A query is typed (the settings show search results).
+pub fn active(ctx: &egui::Context) -> bool {
+    ctx.data_mut(|d| !d.get_temp_mut_or_default::<SearchState>(state_id()).words.is_empty())
+}
+
+/// Groups shown so far on this pass (a page can tell whether any of its own matched).
+pub fn shown_now(ctx: &egui::Context) -> usize {
+    ctx.data_mut(|d| d.get_temp_mut_or_default::<SearchState>(state_id()).shown_now)
+}
+
 /// Lower-case, Vietnamese diacritics removed (`Lời bài hát` → `loi bai hat`).
 pub fn fold(s: &str) -> String {
     const GROUPS: [(&str, char); 7] = [
@@ -122,9 +132,12 @@ pub fn search_box(ui: &mut Ui) {
         (s.query.clone(), s.shown_last)
     });
     ui.horizontal(|ui| {
+        // The edit adds its 2×10 px margin around this width.
+        let room = 20.0 + if q.is_empty() { 0.0 } else { 36.0 };
         let edit = egui::TextEdit::singleline(&mut q)
             .hint_text(tr("Search settings"))
-            .desired_width(ui.available_width().min(420.0))
+            // Leave room for the clear button so the row never widens its column.
+            .desired_width((ui.available_width() - room).clamp(80.0, 420.0))
             .margin(vec2(10.0, 6.0));
         let r = ui.add(edit);
         if r.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
@@ -147,6 +160,7 @@ pub fn group(ui: &mut Ui, title: &str, body: impl FnOnce(&mut Ui)) {
 }
 
 /// [`group`] with extra search words that aren't drawn (synonyms).
+#[allow(dead_code)]
 pub fn group_with_keywords(ui: &mut Ui, title: &str, keywords: &str, body: impl FnOnce(&mut Ui)) {
     filtered(ui, title, &[title, keywords], |ui| draw_group(ui, title, body));
 }
@@ -161,11 +175,12 @@ fn draw_group(ui: &mut Ui, title: &str, body: impl FnOnce(&mut Ui)) {
     ui.add_space(10.0);
     ui.label(RichText::new(title).font(crate::ui::theme::subheading(ui.ctx(), 18.0)).strong().color(TEXT));
     ui.add_space(6.0);
-    egui::Frame::new().fill(widgets::SURFACE).corner_radius(14).inner_margin(16).show(ui, |ui| {
+    let r = crate::ui::looks::card_frame(widgets::SURFACE, 14).inner_margin(16).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = 10.0;
         body(ui);
     });
+    crate::ui::looks::card_finish(ui, r.response.rect, 14.0);
 }
 
 fn passthrough<R>(ui: &mut Ui, body: impl FnOnce(&mut Ui) -> R) -> R {

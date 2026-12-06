@@ -41,6 +41,10 @@ pub struct Candidate {
     pub script: Script,
     /// Latin-script language when it can be told ("en", "vi", …).
     pub language: Option<&'static str>,
+    /// Set for an answer from an extra source (a lyrics module): its name. Such a
+    /// candidate is graded as a plain main source (`provider` is then [`ProviderId::LrcLib`],
+    /// which is neither a Chinese service, a language reference nor the captions).
+    pub external: Option<String>,
 }
 
 impl Candidate {
@@ -61,7 +65,20 @@ impl Candidate {
             sync,
             raw,
             order,
+            external: None,
         })
+    }
+
+    /// Grade an extra source's payload (see the `external` field).
+    pub fn extra(name: impl Into<String>, raw: impl Into<String>, order: usize) -> Option<Candidate> {
+        let mut c = Candidate::new(ProviderId::LrcLib, raw, order)?;
+        c.external = Some(name.into());
+        Some(c)
+    }
+
+    /// The name shown for the winner: the extra source's, else the provider's.
+    pub fn display_name(&self) -> String {
+        self.external.clone().unwrap_or_else(|| self.provider.display_name().to_owned())
     }
 
     /// Real left/right voices.

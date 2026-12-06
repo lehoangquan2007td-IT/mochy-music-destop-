@@ -25,9 +25,13 @@ mod lyrics_extras;
 mod media_keys;
 // Mix It (custom playlist transitions)
 mod mixit;
+// Modules (Settings → Modules)
+mod modules;
 mod nav;
 mod pages;
 mod playlist_cover;
+// Profiles and the Mochy page
+mod profile;
 mod queue;
 mod services;
 mod smoke;
@@ -77,6 +81,8 @@ fn main() {
     } else {
         None
     };
+    // --- profiles: pick the open profile's data folder before anything opens a file ---
+    mochy_storage::profiles::init();
     let log_path = logging::init();
     tracing::info!(version = env!("CARGO_PKG_VERSION"), log = ?log_path, "Mochy Music starting");
     // --- backups: swap in a staged restore before the database and settings open ---

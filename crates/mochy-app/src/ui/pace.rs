@@ -8,7 +8,13 @@
 //!
 //! Animations call [`animate`] / [`animate_after`] instead of
 //! `request_repaint()`; one-off repaints (a message arrived, a click) stay
-//! immediate.
+//! immediate. Short transitions (a page sliding in, a sheet, a row
+//! unfolding) call [`transition`]: while focused they draw on every vsync,
+//! like the Android app's 120 Hz motion, since they only last a moment.
+//!
+//! While the window is focused the Windows timer runs at 1 ms (default
+//! ~15.6 ms), so a "repaint in 16 ms" really comes after 16 ms instead of
+//! alternating between 16 and 31 ms — that alternation read as stutter.
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -37,6 +43,7 @@ pub fn update(ctx: &egui::Context) {
         Pace::Background
     };
     PACE.store(pace as u8, Ordering::Relaxed);
+    sys::fine_timer(pace == Pace::Focused);
 }
 
 pub fn current() -> Pace {
@@ -61,6 +68,15 @@ pub fn animate(ctx: &egui::Context) {
     ctx.request_repaint_after(frame_interval());
 }
 
+/// Next frame of a short transition: every vsync while focused, paced otherwise.
+pub fn transition(ctx: &egui::Context) {
+    if current() == Pace::Focused {
+        ctx.request_repaint();
+    } else {
+        animate(ctx);
+    }
+}
+
 /// Like [`animate`] for an animation that is fine with `after` (never faster
 /// than the pace).
 pub fn animate_after(ctx: &egui::Context, after: Duration) {
@@ -83,6 +99,24 @@ fn fullscreen_app_in_front() -> bool {
 
 #[cfg(windows)]
 mod sys {
+    use std::sync::atomic::{AtomicBool, Ordering as AtOrdering};
+
+    static FINE: AtomicBool = AtomicBool::new(false);
+
+    /// 1 ms timer resolution on / off (balanced begin/end calls).
+    pub fn fine_timer(on: bool) {
+        if FINE.swap(on, AtOrdering::Relaxed) != on {
+            // SAFETY: plain Win32 calls; every begin is matched by one end.
+            unsafe {
+                if on {
+                    windows_sys::Win32::Media::timeBeginPeriod(1);
+                } else {
+                    windows_sys::Win32::Media::timeEndPeriod(1);
+                }
+            }
+        }
+    }
+
     use windows_sys::Win32::Foundation::{HWND, RECT};
     use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromWindow};
     use windows_sys::Win32::System::Threading::GetCurrentProcessId;
@@ -131,6 +165,8 @@ mod sys {
 
 #[cfg(not(windows))]
 mod sys {
+    pub fn fine_timer(_on: bool) {}
+
     pub fn foreground_is_fullscreen_other_app() -> bool {
         false
     }

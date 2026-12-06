@@ -47,6 +47,22 @@ pub enum Icon {
     Taste,
     Sun,
     Moon,
+    // ---- settings hub ----
+    /// Customisation: a painter's palette.
+    Palette,
+    /// Integrations: two chain links.
+    Link,
+    /// Modules: a puzzle piece.
+    Puzzle,
+    /// About: an "i" in a circle.
+    Info,
+    /// Storage: a stack of disks.
+    Storage,
+    // ---- search ----
+    /// Search history: a clock with an arrow running back.
+    History,
+    /// "Put in the field": an arrow to the top-left corner.
+    ArrowUpLeft,
 }
 
 /// Map unit coordinates (0..1) into `r`.
@@ -381,6 +397,75 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             let mut pts = arc(c, ro, p1, p2, ci, true);
             pts.extend(arc(ci, ri, p2, p1, c, false).into_iter().skip(1));
             painter.add(Shape::closed_line(pts, st));
+        }
+        // ---- settings hub ----
+        Icon::Palette => {
+            // Rounded blob with a thumb notch at the lower right + paint dots.
+            let c = p(r, 0.5, 0.5);
+            let pts: Vec<Pos2> = (0..=40)
+                .map(|i| {
+                    let t = i as f32 / 40.0 * std::f32::consts::TAU;
+                    // Notch around t ≈ 0.25π (lower right in screen coordinates).
+                    let notch = (-(t - 0.85).powi(2) / 0.05).exp() * 0.12;
+                    c + vec2(t.cos(), t.sin()) * s * (0.36 - notch)
+                })
+                .collect();
+            painter.add(Shape::line(pts, st));
+            for (x, y) in [(0.34f32, 0.36f32), (0.52, 0.28), (0.68, 0.40), (0.32, 0.56)] {
+                painter.circle_filled(p(r, x, y), s * 0.055, color);
+            }
+        }
+        Icon::Link => {
+            // Two rounded links, crossing diagonally.
+            let cr = s * 0.13;
+            for (a, b) in [((0.14f32, 0.42f32), (0.56f32, 0.68f32)), ((0.44, 0.32), (0.86, 0.58))] {
+                let rect = Rect::from_min_max(p(r, a.0, a.1), p(r, b.0, b.1));
+                let shape = egui::epaint::RectShape::stroke(rect, cr, st, egui::StrokeKind::Middle).with_angle_and_pivot(-0.6, rect.center());
+                painter.add(shape);
+            }
+        }
+        Icon::Puzzle => {
+            // A square piece with a knob on top and on the right.
+            let cr = s * 0.04;
+            painter.rect_stroke(Rect::from_min_max(p(r, 0.18, 0.30), p(r, 0.70, 0.82)), cr, st, egui::StrokeKind::Middle);
+            painter.circle_filled(p(r, 0.44, 0.22), s * 0.10, color);
+            painter.circle_filled(p(r, 0.78, 0.56), s * 0.10, color);
+        }
+        Icon::Info => {
+            let c = p(r, 0.5, 0.5);
+            painter.circle_stroke(c, s * 0.38, st);
+            painter.circle_filled(p(r, 0.5, 0.32), s * 0.055, color);
+            seg(p(r, 0.5, 0.45), p(r, 0.5, 0.72));
+        }
+        Icon::Storage => {
+            let cr = s * 0.06;
+            for y in [0.18f32, 0.42, 0.66] {
+                painter.rect_stroke(Rect::from_min_max(p(r, 0.18, y), p(r, 0.82, y + 0.18)), cr, st, egui::StrokeKind::Middle);
+                painter.circle_filled(p(r, 0.70, y + 0.09), s * 0.035, color);
+            }
+        }
+        // ---- search ----
+        Icon::History => {
+            // A clock face open at the left, where an arrow head points back.
+            let c = p(r, 0.53, 0.5);
+            let rad = s * 0.34;
+            let pts: Vec<Pos2> = (0..=28)
+                .map(|i| {
+                    let a = (200.0f32 + 300.0 * i as f32 / 28.0).to_radians();
+                    c + vec2(a.cos(), a.sin()) * rad
+                })
+                .collect();
+            let tail = pts[0];
+            line(pts);
+            seg(tail, tail + vec2(-s * 0.02, -s * 0.15));
+            seg(tail, tail + vec2(s * 0.14, -s * 0.05));
+            seg(c, c + vec2(0.0, -s * 0.18));
+            seg(c, c + vec2(s * 0.12, s * 0.08));
+        }
+        Icon::ArrowUpLeft => {
+            let a = p(r, 0.28, 0.28);
+            seg(a, p(r, 0.76, 0.76));
+            line(vec![p(r, 0.28, 0.62), a, p(r, 0.62, 0.28)]);
         }
     }
 }

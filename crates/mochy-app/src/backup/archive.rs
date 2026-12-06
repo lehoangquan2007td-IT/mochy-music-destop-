@@ -72,6 +72,9 @@ const SKIP_TOP: &[&str] = &[
     PENDING_DIR,
     LOCAL_BACKUPS_DIR,
     "backup-work",
+    // the shared profile folder (other profiles' data, everyone's pictures):
+    // a backup is one profile's
+    mochy_storage::profiles::FOLDER,
     "mochy.db-wal",
     "mochy.db-shm",
     "mochy.db-journal",

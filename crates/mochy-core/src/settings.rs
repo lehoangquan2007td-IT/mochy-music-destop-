@@ -61,6 +61,22 @@ pub struct Appearance {
     pub animation_speed: f32,
     /// Reduce transparency/blur-heavy effects for performance.
     pub disable_blur: bool,
+    /// Built-in looks that are on (Settings → Modules → Look & Glass
+    /// modules: `builtin-liquid-glass`, `builtin-oled-obsidian`, …).
+    pub looks: Vec<String>,
+    // ---- customisation page (Android `CustomisationScreen`) ----
+    /// How strong the frosted glass is, px (Android `BlurStrengthPxKey`, 10–50).
+    #[serde(default = "default_blur_strength")]
+    pub blur_strength: f32,
+    /// Glass quality (Android `BlurQualityKey`).
+    #[serde(default)]
+    pub blur_quality: BlurQuality,
+    /// Layout of album / playlist headers (Android `PlaylistStyleKey`).
+    #[serde(default)]
+    pub playlist_style: PlaylistStyle,
+    /// Layout of the top of Home (Android `HomeStyleKey`).
+    #[serde(default)]
+    pub home_style: HomeStyle,
 }
 
 impl Default for Appearance {
@@ -73,7 +89,121 @@ impl Default for Appearance {
             thumbnail_corner_radius: 8.0,
             animation_speed: 1.0,
             disable_blur: false,
+            looks: Vec::new(),
+            blur_strength: DEFAULT_BLUR_STRENGTH,
+            blur_quality: BlurQuality::default(),
+            playlist_style: PlaylistStyle::default(),
+            home_style: HomeStyle::default(),
         }
+    }
+}
+
+/// Cover rounding range and default, px (Settings → Customisation).
+pub const COVER_RADIUS_MAX: f32 = 32.0;
+pub const COVER_RADIUS_DEFAULT: f32 = 8.0;
+/// Glass strength range and default, px.
+pub const BLUR_STRENGTH_MIN: f32 = 10.0;
+pub const BLUR_STRENGTH_MAX: f32 = 50.0;
+pub const DEFAULT_BLUR_STRENGTH: f32 = 25.0;
+/// Animation speed stops of the customisation slider (Android `AnimationSpeeds`).
+pub const ANIMATION_SPEEDS: [f32; 7] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
+
+fn default_blur_strength() -> f32 {
+    DEFAULT_BLUR_STRENGTH
+}
+
+impl Appearance {
+    /// Clamp the customisation values into their ranges (NaN → default).
+    pub fn sanitize(&mut self) {
+        let fix = |v: &mut f32, lo: f32, hi: f32, d: f32| *v = if v.is_finite() { v.clamp(lo, hi) } else { d };
+        fix(&mut self.thumbnail_corner_radius, 0.0, COVER_RADIUS_MAX, COVER_RADIUS_DEFAULT);
+        fix(&mut self.blur_strength, BLUR_STRENGTH_MIN, BLUR_STRENGTH_MAX, DEFAULT_BLUR_STRENGTH);
+        fix(&mut self.animation_speed, 0.25, 4.0, 1.0);
+    }
+}
+
+/// Index of the [`ANIMATION_SPEEDS`] stop a speed sits on (the first stop at
+/// or above it, the last one past the end — Android `AnimationSection`).
+pub fn animation_speed_stop(speed: f32) -> usize {
+    ANIMATION_SPEEDS.iter().position(|s| *s >= speed - 0.01).unwrap_or(ANIMATION_SPEEDS.len() - 1)
+}
+
+/// "1x", "1.25x" (Android `animationSpeedLabel`).
+pub fn animation_speed_label(speed: f32) -> String {
+    let t = format!("{:.2}", speed);
+    let t = t.trim_end_matches('0').trim_end_matches('.');
+    format!("{t}x")
+}
+
+/// Glass quality: fewer frost layers on `Low` (smoother on slow GPUs).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum BlurQuality {
+    Low,
+    #[default]
+    High,
+}
+
+/// Album / playlist header layout (Android `PlaylistStyle`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum PlaylistStyle {
+    /// The cover as a wide banner across the top, the title over its foot.
+    Flow,
+    /// The framed cover beside the title (the desktop's original header).
+    #[default]
+    Classic,
+    /// No cover: a compact title over a soft wash of the theme colour.
+    Minimal,
+}
+
+impl PlaylistStyle {
+    pub const ALL: [PlaylistStyle; 3] = [PlaylistStyle::Flow, PlaylistStyle::Classic, PlaylistStyle::Minimal];
+}
+
+/// The top of Home (Android `HomeStyle`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum HomeStyle {
+    /// The radio card and the recommendations card.
+    #[default]
+    Mochyy,
+    /// "Start listening": a grid of songs to pick up.
+    ListenNow,
+    /// "Hop in": tiles of your playlists.
+    HopIn,
+}
+
+impl HomeStyle {
+    pub const ALL: [HomeStyle; 3] = [HomeStyle::Mochyy, HomeStyle::ListenNow, HomeStyle::HopIn];
+}
+
+/// How synced lyrics move (Android `LyricsMotionStyle`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum LyricsMotionStyle {
+    /// Style 1: words rise as they're sung, long notes glow, lines cascade.
+    #[default]
+    Motion,
+    /// Style 2: a wave runs across the sung words, the list scrolls as one piece.
+    Legacy,
+    /// Style 1's rise without the glow.
+    Boring,
+    /// Style 2's sweep without the glow or the wave.
+    Plain,
+}
+
+impl LyricsMotionStyle {
+    pub const ALL: [LyricsMotionStyle; 4] = [LyricsMotionStyle::Motion, LyricsMotionStyle::Legacy, LyricsMotionStyle::Boring, LyricsMotionStyle::Plain];
+
+    /// Words rise into place as they're sung (and the lines cascade).
+    pub fn rises_words(self) -> bool {
+        matches!(self, LyricsMotionStyle::Motion | LyricsMotionStyle::Boring)
+    }
+
+    /// Held notes glow (Style 2 also waves).
+    pub fn shaded(self) -> bool {
+        matches!(self, LyricsMotionStyle::Motion | LyricsMotionStyle::Legacy)
     }
 }
 
@@ -570,6 +700,9 @@ pub struct LyricsExtras {
     pub sub_line_scale: f32,
     /// Click a line to seek to it.
     pub click_to_seek: bool,
+    /// How the lines move (Settings → Customisation → Lyrics animation).
+    #[serde(default)]
+    pub motion_style: LyricsMotionStyle,
 }
 
 impl Default for LyricsExtras {
@@ -587,6 +720,7 @@ impl Default for LyricsExtras {
             dim_inactive: 0.5,
             sub_line_scale: 0.55,
             click_to_seek: true,
+            motion_style: LyricsMotionStyle::default(),
         }
     }
 }
@@ -605,6 +739,9 @@ pub struct Misc {
     /// Closing the window keeps the app (and music) running in the
     /// notification area; reopen it from the tray icon.
     pub run_in_background: bool,
+    /// The ID card intro was shown once (after updating / first run, the app
+    /// opens the Mochy page with "Edit profile" up to set a name and picture).
+    pub profile_intro_done: bool,
 }
 
 impl Default for Misc {
@@ -616,6 +753,7 @@ impl Default for Misc {
             window_height: 0.0,
             window_maximized: false,
             run_in_background: false,
+            profile_intro_done: false,
         }
     }
 }
@@ -825,6 +963,53 @@ impl Default for TransitionSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn customisation_fields_default_for_old_files() {
+        let s: AppSettings = serde_json::from_str(r#"{"appearance": {"pure_black": true, "thumbnail_corner_radius": 12.0}, "lyrics": {"extras": {"romanize": false}}}"#).unwrap();
+        assert!(s.appearance.pure_black);
+        assert_eq!(s.appearance.thumbnail_corner_radius, 12.0);
+        assert_eq!(s.appearance.blur_strength, DEFAULT_BLUR_STRENGTH);
+        assert_eq!(s.appearance.blur_quality, BlurQuality::High);
+        assert_eq!(s.appearance.playlist_style, PlaylistStyle::Classic);
+        assert_eq!(s.appearance.home_style, HomeStyle::Mochyy);
+        assert!(!s.lyrics.extras.romanize);
+        assert_eq!(s.lyrics.extras.motion_style, LyricsMotionStyle::Motion);
+    }
+
+    #[test]
+    fn customisation_fields_round_trip() {
+        let mut s = AppSettings::default();
+        s.appearance.playlist_style = PlaylistStyle::Flow;
+        s.appearance.home_style = HomeStyle::HopIn;
+        s.appearance.blur_quality = BlurQuality::Low;
+        s.appearance.blur_strength = 40.0;
+        s.lyrics.extras.motion_style = LyricsMotionStyle::Plain;
+        let json = serde_json::to_string(&s).unwrap();
+        assert!(json.contains(r#""playlist_style":"flow""#) && json.contains(r#""home_style":"hop_in""#), "{json}");
+        let back: AppSettings = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, s);
+    }
+
+    #[test]
+    fn appearance_sanitize_and_speed_stops() {
+        let mut a = Appearance { thumbnail_corner_radius: 99.0, blur_strength: f32::NAN, animation_speed: 0.0, ..Default::default() };
+        a.sanitize();
+        assert_eq!(a.thumbnail_corner_radius, COVER_RADIUS_MAX);
+        assert_eq!(a.blur_strength, DEFAULT_BLUR_STRENGTH);
+        assert_eq!(a.animation_speed, 0.25);
+        assert_eq!(animation_speed_stop(1.0), 2);
+        assert_eq!(animation_speed_stop(0.3), 0);
+        assert_eq!(animation_speed_stop(4.0), ANIMATION_SPEEDS.len() - 1);
+        assert_eq!(animation_speed_stop(1.1), 3);
+        assert_eq!(animation_speed_label(1.0), "1x");
+        assert_eq!(animation_speed_label(1.25), "1.25x");
+        assert_eq!(animation_speed_label(0.5), "0.5x");
+        assert!(LyricsMotionStyle::Motion.rises_words() && LyricsMotionStyle::Motion.shaded());
+        assert!(!LyricsMotionStyle::Legacy.rises_words() && LyricsMotionStyle::Legacy.shaded());
+        assert!(LyricsMotionStyle::Boring.rises_words() && !LyricsMotionStyle::Boring.shaded());
+        assert!(!LyricsMotionStyle::Plain.rises_words() && !LyricsMotionStyle::Plain.shaded());
+    }
 
     #[test]
     fn taste_settings_default_for_old_files() {

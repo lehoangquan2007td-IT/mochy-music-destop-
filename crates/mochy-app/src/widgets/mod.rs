@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use egui::text::{LayoutJob, TextWrapping};
 use egui::{Align2, Color32, CornerRadius, FontId, Galley, Pos2, Rect, Response, Sense, Stroke, TextureHandle, Ui, Vec2, pos2, vec2};
-use mochy_core::models::{Album, Artist, Playlist, Song};
+use mochy_core::models::Song;
 
 use crate::actions::{Action, Ctx};
 use crate::images::{ImageSrc, THUMB_PX};
@@ -553,20 +553,9 @@ pub fn card(ui: &mut Ui, cx: &mut Ctx, src: Option<&ImageSrc>, title: &str, subt
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-pub fn album_card(ui: &mut Ui, cx: &mut Ctx, a: &Album) {
-    let src = a.thumbnail_url.clone().map(ImageSrc::Url);
-    let sub = match a.year {
-        Some(y) => format!("{} · {y}", tr("Album")),
-        None => tr("Album").into(),
-    };
-    let resp = card(ui, cx, src.as_ref(), &a.title, &sub, false);
-    if resp.clicked() {
-        cx.act(Action::Navigate(Route::Album(a.id.clone())));
-    }
-    resp.context_menu(|ui| menus::album_menu(ui, cx, a, &[]));
-}
-
-pub fn artist_card(ui: &mut Ui, cx: &mut Ctx, a: &Artist) {
+/// Song card: click plays `list` from `idx` (`as_list`) or the song + its
+/// radio; right click → menu.
+pub fn artist_card(ui: &mut Ui, cx: &mut Ctx, a: &mochy_core::models::Artist) {
     let src = a.thumbnail_url.clone().map(ImageSrc::Url);
     let resp = card(ui, cx, src.as_ref(), &a.name, tr("Artist"), true);
     if resp.clicked() {
@@ -575,7 +564,7 @@ pub fn artist_card(ui: &mut Ui, cx: &mut Ctx, a: &Artist) {
     resp.context_menu(|ui| menus::artist_menu(ui, cx, a));
 }
 
-pub fn playlist_card(ui: &mut Ui, cx: &mut Ctx, p: &Playlist) {
+pub fn playlist_card(ui: &mut Ui, cx: &mut Ctx, p: &mochy_core::models::Playlist) {
     let src = p.thumbnail_url.clone().map(ImageSrc::Url);
     let sub = if p.song_count > 0 { format!("{} · {}", tr("Playlist"), i18n::songs_count(p.song_count as usize)) } else { tr("Playlist").into() };
     let resp = card(ui, cx, src.as_ref(), &p.name, &sub, false);
@@ -590,8 +579,6 @@ pub fn playlist_card(ui: &mut Ui, cx: &mut Ctx, p: &Playlist) {
     }
 }
 
-/// Song card: click plays `list` from `idx` (`as_list`) or the song + its
-/// radio; right click → menu.
 pub fn song_card(ui: &mut Ui, cx: &mut Ctx, list: &Arc<Vec<Song>>, idx: usize, as_list: bool) {
     let s = &list[idx];
     let src = crate::images::song_src(s);

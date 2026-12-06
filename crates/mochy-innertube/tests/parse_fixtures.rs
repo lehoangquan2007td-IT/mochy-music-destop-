@@ -84,6 +84,145 @@ fn search_videos_filter() {
     }
 }
 
+fn item_id(i: &ShelfItem) -> &str {
+    match i {
+        ShelfItem::Song(s) => &s.id,
+        ShelfItem::Album(a) => &a.id,
+        ShelfItem::Artist(a) => &a.id,
+        ShelfItem::Playlist(p) => &p.id,
+    }
+}
+
+#[test]
+fn search_summary_keeps_youtube_sections_in_order() {
+    let shelves = parse::search_summary(&fixture("search_all.json"));
+    let titles: Vec<&str> = shelves.iter().map(|s| s.title.as_str()).collect();
+    // The card comes first (no header in this capture → "Top result"), then
+    // the loose rows grouped by kind in a fixed order.
+    assert_eq!(titles[0], parse::TOP_RESULT_TITLE, "{titles:?}");
+    let grouped: Vec<&str> = titles[1..].to_vec();
+    let order = ["Songs", "Videos", "Albums", "Artists", "Playlists"];
+    let mut last = 0;
+    for t in &grouped {
+        let at = order.iter().position(|o| o == t).unwrap_or_else(|| panic!("unexpected section {t}"));
+        assert!(at >= last, "groups out of order: {grouped:?}");
+        last = at;
+    }
+    // The card's own item (the official video) leads the first section.
+    let top = &shelves[0].items[0];
+    assert!(matches!(top, ShelfItem::Song(s) if s.id == "7wtfhZwyrcc" && s.is_video), "{top:?}");
+    // Songs group: no videos; Videos group: only videos.
+    let songs = shelves.iter().find(|s| s.title == "Songs").expect("songs");
+    assert!(songs.items.iter().all(|i| matches!(i, ShelfItem::Song(s) if !s.is_video)));
+    assert!(matches!(&songs.items[0], ShelfItem::Song(s) if s.id == "Kx7B-XvmFtE"));
+    let videos = shelves.iter().find(|s| s.title == "Videos").expect("videos");
+    assert!(videos.items.iter().all(|i| matches!(i, ShelfItem::Song(s) if s.is_video)));
+    // No section repeats an item.
+    for s in &shelves {
+        let mut ids: Vec<&str> = s.items.iter().map(item_id).collect();
+        let n = ids.len();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), n, "repeats in {}", s.title);
+    }
+    // Bylines run parallel to the items: an album keeps its artist.
+    for s in &shelves {
+        assert_eq!(s.items.len(), s.bylines.len());
+    }
+    let albums = shelves.iter().find(|s| s.title == "Albums").expect("albums");
+    let at = albums.items.iter().position(|i| item_id(i) == "MPREb_q16Gzaa1WK8").expect("Evolve");
+    assert_eq!(albums.bylines[at].as_deref(), Some("Imagine Dragons"));
+    // Podcast episodes stay out, as in `search_response`.
+    assert!(shelves.iter().flat_map(|s| &s.items).all(|i| item_id(i) != "WKeXDRDlqbo"));
+}
+
+#[test]
+fn search_summary_titled_shelves_and_artist_card() {
+    // Older layout: a header on the card, an artist card whose songs carry
+    // no artist, and titled list shelves.
+    let song_row = |id: &str, title: &str, with_artist: bool| {
+        let mut runs = vec![json!({ "text": "Song" })];
+        if with_artist {
+            runs.push(json!({ "text": " • " }));
+            runs.push(json!({ "text": "Other", "navigationEndpoint": { "browseEndpoint": { "browseId": "UCother",
+                "browseEndpointContextSupportedConfigs": { "browseEndpointContextMusicConfig": { "pageType": "MUSIC_PAGE_TYPE_ARTIST" } } } } }));
+        }
+        json!({ "musicResponsiveListItemRenderer": {
+            "playlistItemData": { "videoId": id },
+            "flexColumns": [
+                { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [ { "text": title,
+                    "navigationEndpoint": { "watchEndpoint": { "videoId": id, "watchEndpointMusicSupportedConfigs": {
+                        "watchEndpointMusicConfig": { "musicVideoType": "MUSIC_VIDEO_TYPE_ATV" } } } } } ] } } },
+                { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": runs } } }
+            ]
+        } })
+    };
+    let j = json!({ "contents": { "tabbedSearchResultsRenderer": { "tabs": [ { "tabRenderer": { "content": { "sectionListRenderer": { "contents": [
+        { "musicCardShelfRenderer": {
+            "header": { "musicCardShelfHeaderBasicRenderer": { "title": { "runs": [ { "text": "Kết quả hàng đầu" } ] } } },
+            "title": { "runs": [ { "text": "Sơn Tùng M-TP" } ] },
+            "subtitle": { "runs": [ { "text": "Artist" } ] },
+            "onTap": { "browseEndpoint": { "browseId": "UCsontung", "browseEndpointContextSupportedConfigs": {
+                "browseEndpointContextMusicConfig": { "pageType": "MUSIC_PAGE_TYPE_ARTIST" } } } },
+            "contents": [ song_row("aaaaaaaaaaa", "Lạc Trôi", false), song_row("aaaaaaaaaaa", "Lạc Trôi", false) ]
+        } },
+        { "musicShelfRenderer": { "title": { "runs": [ { "text": "Songs" } ] }, "contents": [ song_row("bbbbbbbbbbb", "Chúng Ta Của Hiện Tại", true) ] } },
+        { "musicShelfRenderer": { "contents": [ song_row("ccccccccccc", "Untitled shelf", true) ] } }
+    ] } } } } ] } } });
+    let shelves = parse::search_summary(&j);
+    let titles: Vec<&str> = shelves.iter().map(|s| s.title.as_str()).collect();
+    assert_eq!(titles, ["Kết quả hàng đầu", "Songs", parse::OTHER_RESULTS_TITLE]);
+    let card = &shelves[0].items;
+    assert!(matches!(&card[0], ShelfItem::Artist(a) if a.id == "UCsontung"));
+    assert_eq!(card.len(), 2, "the repeated row is dropped");
+    // The card's artist fills in for its songs.
+    let ShelfItem::Song(s) = &card[1] else { panic!("{:?}", card[1]) };
+    assert_eq!(names(&s.artists), ["Sơn Tùng M-TP"]);
+    assert_eq!(s.artists[0].id.as_deref(), Some("UCsontung"));
+    // Rows that name their own artist keep it.
+    let ShelfItem::Song(o) = &shelves[1].items[0] else { panic!() };
+    assert_eq!(names(&o.artists), ["Other"]);
+}
+
+#[test]
+fn search_page_items_and_continuation() {
+    let page = parse::search_page(&fixture("search_songs.json"));
+    let (items, next) = (page.items, page.next);
+    assert!(items.len() >= 5);
+    assert!(items.iter().all(|i| matches!(i, ShelfItem::Song(s) if !s.is_video)));
+    assert!(matches!(&items[0], ShelfItem::Song(s) if s.title == "Believer"));
+    assert_eq!(next, parse::search_continuation(&fixture("search_songs.json")));
+    assert!(next.is_some());
+
+    // A continuation page: rows under `musicShelfContinuation`, next token there.
+    let row = |id: &str| {
+        json!({ "musicResponsiveListItemRenderer": {
+            "playlistItemData": { "videoId": id },
+            "flexColumns": [
+                { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [ { "text": format!("T {id}"),
+                    "navigationEndpoint": { "watchEndpoint": { "videoId": id, "watchEndpointMusicSupportedConfigs": {
+                        "watchEndpointMusicConfig": { "musicVideoType": "MUSIC_VIDEO_TYPE_ATV" } } } } } ] } } },
+                { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [ { "text": "Song" }, { "text": " • " }, { "text": "A" } ] } } }
+            ]
+        } })
+    };
+    let more = json!({ "continuationContents": { "musicShelfContinuation": {
+        "contents": [ row("ddddddddddd"), row("eeeeeeeeeee"), row("ddddddddddd") ],
+        "continuations": [ { "nextContinuationData": { "continuation": "NEXT2" } } ]
+    } } });
+    let page = parse::search_page(&more);
+    assert_eq!(page.bylines, [Some("A".to_string()), Some("A".to_string())]);
+    let (items, next) = (page.items, page.next);
+    assert_eq!(items.iter().map(item_id).collect::<Vec<_>>(), ["ddddddddddd", "eeeeeeeeeee"]);
+    assert_eq!(next.as_deref(), Some("NEXT2"));
+    // An empty page ends paging even if it still names a token.
+    let empty = json!({ "continuationContents": { "musicShelfContinuation": {
+        "contents": [], "continuations": [ { "nextContinuationData": { "continuation": "LOOP" } } ] } } });
+    let page = parse::search_page(&empty);
+    let (items, next) = (page.items, page.next);
+    assert!(items.is_empty() && next.is_none());
+}
+
 #[test]
 fn suggestions_and_items() {
     let j = fixture("suggestions.json");
