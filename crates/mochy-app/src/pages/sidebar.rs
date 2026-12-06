@@ -33,6 +33,8 @@ fn nav_item(ui: &mut Ui, icon: Icon, label: &str, selected: bool, accent: Color3
 pub fn show(ui: &mut Ui, cx: &mut Ctx, route: &Route, playlists: &[Playlist], logo: Option<&TextureHandle>) {
     ui.add_space(14.0);
     ui.horizontal(|ui| {
+        // (part of the window's drag strip: not selectable text)
+        ui.style_mut().interaction.selectable_labels = false;
         ui.add_space(8.0);
         if let Some(t) = logo {
             ui.add(egui::Image::from_texture(t).fit_to_exact_size(vec2(30.0, 30.0)).corner_radius(8));

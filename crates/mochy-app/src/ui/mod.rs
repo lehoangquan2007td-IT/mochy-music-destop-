@@ -22,5 +22,6 @@ pub mod floating_lyrics;
 pub mod controls;
 pub mod looks;
 pub mod motion;
+pub mod window_chrome;
 // ---- customisation page ----
 pub mod customisation;

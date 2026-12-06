@@ -1680,6 +1680,8 @@ static VI: LazyLock<HashMap<&'static str, &'static str>> = LazyLock::new(|| {
         ("No backups on the server yet.", "Chưa có bản sao lưu nào trên máy chủ."),
         ("this PC", "máy này"),
         ("Restore", "Khôi phục"),
+        ("Minimise", "Thu nhỏ"),
+        ("Maximise", "Phóng to"),
         ("Dropbox and OneDrive backups from Mochy for Android need Mochy's own app keys and aren't available on desktop. Android backups can't be restored here.", "Sao lưu Dropbox và OneDrive của Mochy cho Android cần khóa ứng dụng riêng của Mochy nên không có trên máy tính. Không thể khôi phục bản sao lưu Android ở đây."),
         ("Couldn't reach the server. Check your connection.", "Không kết nối được máy chủ. Hãy kiểm tra kết nối mạng."),
         ("The server didn't accept that username and password.", "Máy chủ không chấp nhận tên đăng nhập và mật khẩu này."),

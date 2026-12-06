@@ -49,6 +49,8 @@ pub fn run(rt: tokio::runtime::Handle, instance: Option<crate::tray::Instance>) 
     let mut vp = egui::ViewportBuilder::default()
         .with_title("Mochy Music")
         .with_app_id("mochy-music")
+        // No OS title bar: the app draws its own caption buttons (ui/window_chrome.rs).
+        .with_decorations(false)
         .with_min_inner_size([900.0, 600.0])
         .with_inner_size(if settings.misc.window_width >= 900.0 && settings.misc.window_height >= 600.0 {
             [settings.misc.window_width, settings.misc.window_height]
@@ -239,6 +241,9 @@ impl MochyApp {
         let tray = crate::tray::Tray::new(bus.clone(), ICON_PNG);
         // Media keys (needs the native window handle on Windows).
         let hwnd = native_hwnd(cc);
+        if let Some(h) = hwnd {
+            crate::ui::window_chrome::round_corners(h);
+        }
         let media = match MediaKeys::new(bus.clone(), hwnd) {
             Ok(m) => {
                 tracing::info!("OS media controls attached");
@@ -1520,6 +1525,8 @@ impl MochyApp {
             .frame(egui::Frame::new().fill(if look.black { Color32::BLACK } else { widgets::lerp_color(bg, Color32::from_rgb(0x12, 0x12, 0x14), 0.9) }).inner_margin(egui::Margin::symmetric(10, 4)))
             .show_separator_line(look.black)
             .show(ui, |ui| {
+                let r = ui.max_rect().expand2(vec2(10.0, 4.0));
+                crate::ui::window_chrome::drag_area(ui, egui::Rect::from_min_size(r.min, vec2(r.width(), crate::ui::window_chrome::DRAG_H)), "sidebar");
                 if let Some((top, bottom)) = look.sidebar {
                     // Sakura Mist: a plum gradient behind the sidebar
                     let r = ui.max_rect().expand2(vec2(10.0, 4.0));
@@ -1537,8 +1544,11 @@ impl MochyApp {
                 .default_size(380.0)
                 .size_range(300.0..=560.0)
                 .resizable(true)
-                .frame(egui::Frame::new().fill(widgets::lerp_color(bg, Color32::from_rgb(0x14, 0x14, 0x16), 0.9)).inner_margin(14))
+                .frame(egui::Frame::new().fill(widgets::lerp_color(bg, Color32::from_rgb(0x14, 0x14, 0x16), 0.9)).inner_margin(egui::Margin { left: 14, right: 14, top: 54, bottom: 14 }))
                 .show(ui, |ui| {
+                    // The caption buttons sit above the tabs: that strip moves the window.
+                    let r = ui.max_rect();
+                    crate::ui::window_chrome::drag_area(ui, egui::Rect::from_min_max(egui::pos2(r.left() - 14.0, r.top() - 54.0), egui::pos2(r.right() + 14.0, r.top())), "side_panel");
                     ui.horizontal(|ui| {
                         pages::now_playing::tabs(ui, &mut tab);
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1565,6 +1575,7 @@ impl MochyApp {
         }
 
         // ---- main content -----------------------------------------------------------
+        let side_open = self.side_panel.is_some();
         let mut lib_ev = None;
         let mut search_ev = Vec::new();
         let mut settings_ev = Vec::new();
@@ -1580,8 +1591,16 @@ impl MochyApp {
                     let panel = egui::Rect::from_min_max(m.min - vec2(28.0, 12.0), m.max + vec2(20.0, 0.0));
                     pages::home_hero::backdrop(ui, panel, bg, self.art_field.as_deref().filter(|_| now.song.is_some()));
                 }
+                // The empty space of the top bar moves the window (no OS title bar).
+                let m = ui.max_rect();
+                crate::ui::window_chrome::drag_area(
+                    ui,
+                    egui::Rect::from_min_size(m.min - vec2(28.0, 12.0), vec2(m.width() + 48.0, crate::ui::window_chrome::DRAG_H)),
+                    "central",
+                );
                 // Top bar: back / forward.
                 ui.horizontal(|ui| {
+                    ui.style_mut().interaction.selectable_labels = false;
                     ui.add_enabled_ui(self.nav.can_back(), |ui| {
                         if icons::icon_button(ui, Icon::Back, 32.0, false, cx.accent).on_hover_text("Back (Alt+←)").clicked() {
                             cx.act(Action::Back);
@@ -1599,7 +1618,9 @@ impl MochyApp {
                     // Top-right corner: the profile avatar (the Mochy page, like
                     // Android) and, beside it, the YouTube account button.
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.add_space(8.0);
+                        // Leave the corner to the window's caption buttons (unless
+                        // the side panel is open and holds them instead).
+                        ui.add_space(if side_open { 8.0 } else { crate::ui::window_chrome::reserved_width() - 20.0 });
                         crate::profile::avatar_button(ui, &mut cx, 32.0);
                         ui.add_space(10.0);
                         crate::account::corner_button(ui, &mut cx);
@@ -1968,6 +1989,10 @@ impl eframe::App for MochyApp {
         let account_fx = self.account.frame(&self.settings);
         self.run_account_effects(account_fx);
         self.draw_toasts(&ctx);
+        // Frameless window: caption buttons on top of everything, then the
+        // invisible resize band along the edges.
+        crate::ui::window_chrome::caption_buttons(&ctx);
+        crate::ui::window_chrome::resize_edges(&ctx);
         if let Some(t) = self.copy_request.take() {
             ctx.copy_text(t);
         }
