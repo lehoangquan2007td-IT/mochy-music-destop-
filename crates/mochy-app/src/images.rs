@@ -19,7 +19,7 @@ pub const LARGE_PX: u32 = 800;
 
 /// Artwork kept on the GPU (the driver also keeps a copy in RAM); textures
 /// not drawn lately are dropped past this and reload from the disk cache.
-const MAX_TEXTURE_BYTES: usize = 64 * 1024 * 1024;
+const MAX_TEXTURE_BYTES: usize = 40 * 1024 * 1024;
 const RETRY_FAILED_AFTER: Duration = Duration::from_secs(45);
 
 /// Texture options with mipmaps: thumbnails shrink smoothly at any size

@@ -24,7 +24,9 @@ pub const CHUNK_SIZE: u64 = 512 * 1024;
 /// How many chunks to prefetch ahead of the reader.
 const PREFETCH_AHEAD: u64 = 24;
 const WORKERS: usize = 3;
-const MAX_CACHE_BYTES: u64 = 384 * 1024 * 1024;
+/// Fetched bytes kept per stream. A normal song (3–10 MB) stays whole, so
+/// seeking back is free; hour-long mixes drop chunks far behind the reader.
+const MAX_CACHE_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_ATTEMPTS: u32 = 6;
 const OPEN_TIMEOUT: Duration = Duration::from_secs(45);
 const DEFAULT_UA: &str =
@@ -478,6 +480,9 @@ fn stream_into_chunk(inner: &Inner, idx: u64, resp: &mut reqwest::blocking::Resp
         // the reader is stuck on another chunk nobody is fetching: make room
         let preempt = st.want.is_some_and(|w| w != idx && !have(&st, w) && !st.inflight.contains(&w));
         let c = st.chunks.entry(idx).or_default();
+        if c.data.capacity() == 0 {
+            c.data.reserve_exact(expect as usize); // one allocation instead of doubling up to 512 KiB
+        }
         if n == 0 {
             if (c.data.len() as u64) < expect && len_known {
                 return Err(FetchError::Transient("connection closed early".into()));

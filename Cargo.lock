@@ -1476,8 +1476,6 @@ dependencies = [
 [[package]]
 name = "epaint"
 version = "0.37.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "97bac86ae3dde93fc3951e790951caea739ff39a6c89d909cdaf1d9278dbb1bd"
 dependencies = [
  "ahash",
  "bytemuck",
@@ -2983,7 +2981,7 @@ dependencies = [
 
 [[package]]
 name = "mochy-app"
-version = "1.0.0"
+version = "1.10.0"
 dependencies = [
  "dirs",
  "eframe",
@@ -3019,7 +3017,7 @@ dependencies = [
 
 [[package]]
 name = "mochy-audio"
-version = "1.0.0"
+version = "1.10.0"
 dependencies = [
  "cpal",
  "mochy-core",
@@ -3035,7 +3033,7 @@ dependencies = [
 
 [[package]]
 name = "mochy-core"
-version = "1.0.0"
+version = "1.10.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -3044,7 +3042,7 @@ dependencies = [
 
 [[package]]
 name = "mochy-download"
-version = "1.0.0"
+version = "1.10.0"
 dependencies = [
  "base64 0.22.1",
  "flate2",
@@ -3061,7 +3059,7 @@ dependencies = [
 
 [[package]]
 name = "mochy-eel2"
-version = "1.0.0"
+version = "1.10.0"
 dependencies = [
  "cc",
  "regex",
@@ -3069,7 +3067,7 @@ dependencies = [
 
 [[package]]
 name = "mochy-importer"
-version = "1.0.0"
+version = "1.10.0"
 dependencies = [
  "base64 0.22.1",
  "mochy-core",
@@ -3087,7 +3085,7 @@ dependencies = [
 
 [[package]]
 name = "mochy-innertube"
-version = "1.0.0"
+version = "1.10.0"
 dependencies = [
  "base64 0.22.1",
  "mochy-core",
@@ -3103,7 +3101,7 @@ dependencies = [
 
 [[package]]
 name = "mochy-integrations"
-version = "1.0.0"
+version = "1.10.0"
 dependencies = [
  "form_urlencoded",
  "md-5",
@@ -3117,7 +3115,7 @@ dependencies = [
 
 [[package]]
 name = "mochy-lyrics"
-version = "1.0.0"
+version = "1.10.0"
 dependencies = [
  "base64 0.22.1",
  "futures",
@@ -3137,7 +3135,7 @@ dependencies = [
 
 [[package]]
 name = "mochy-modules"
-version = "1.0.0"
+version = "1.10.0"
 dependencies = [
  "base64 0.22.1",
  "des",
@@ -3155,7 +3153,7 @@ dependencies = [
 
 [[package]]
 name = "mochy-signin"
-version = "1.0.0"
+version = "1.10.0"
 dependencies = [
  "eframe",
  "egui",
@@ -3171,7 +3169,7 @@ dependencies = [
 
 [[package]]
 name = "mochy-storage"
-version = "1.0.0"
+version = "1.10.0"
 dependencies = [
  "dirs",
  "getrandom 0.3.4",
