@@ -366,7 +366,7 @@ pub fn song_menu(ui: &mut Ui, cx: &mut Ctx, song: &Song, playlist_ctx: Option<&s
         cx.act(Action::Navigate(Route::Album(al)));
         ui.close();
     }
-    if let Some(url) = watch_url(song) {
+    if let Some(url) = watch_url(song).or_else(|| crate::soundcloud::link_of(song)) {
         ui.separator();
         if ui.button(tr("Copy link")).clicked() {
             cx.act(Action::CopyText(url));

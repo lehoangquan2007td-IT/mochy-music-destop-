@@ -329,6 +329,28 @@ fn history_and_most_played() {
     assert!(db.record_play("unknown", 1.0).is_err());
 }
 
+#[test]
+fn most_played_by_id_prefix() {
+    let dir = TempDir::new("most_prefix");
+    let db = dir.db();
+    for id in ["scl:1", "scl:2", "scl:3", "scl:4", "yt1", "sclx"] {
+        db.upsert_song(&song(id, id, "A")).unwrap();
+    }
+    db.record_play("scl:2", 40.0).unwrap();
+    db.record_play("scl:2", 40.0).unwrap();
+    db.record_play("scl:1", 40.0).unwrap();
+    db.record_play("scl:3", 5.0).unwrap(); // heard a little, no counted play
+    db.record_play("yt1", 300.0).unwrap();
+    db.record_play("sclx", 300.0).unwrap();
+    let top: Vec<String> = db.most_played_with_prefix("scl:", 10).unwrap().into_iter().map(|s| s.id).collect();
+    assert_eq!(top, ["scl:2", "scl:1", "scl:3"], "only scl: songs, never-played ones left out");
+    assert_eq!(db.most_played_with_prefix("scl:", 1).unwrap().len(), 1);
+    assert!(db.most_played_with_prefix("s_l:", 10).unwrap().is_empty(), "_ is literal");
+    let mut saved: Vec<String> = db.songs_with_id_prefix("scl:").unwrap().into_iter().map(|s| s.id).collect();
+    saved.sort();
+    assert_eq!(saved, ["scl:1", "scl:2", "scl:3", "scl:4"]);
+}
+
 // --- playlists ----------------------------------------------------------------------
 
 #[test]

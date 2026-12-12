@@ -15,10 +15,12 @@ members = [
     "crates/mochy-eel2",
     # Modules (song sources, lyrics, song info, Liveprog effects, looks)
     "crates/mochy-modules",
+    # SoundCloud: search, home feed, stream resolve (+ HLS → single file)
+    "crates/scl-stream",
 ]
 
 [workspace.package]
-version = "1.2.0"
+version = "1.3.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
 authors = ["Mochy Music Desktop contributors"]
@@ -32,3 +34,6 @@ strip = true
 # Patched epaint: caps the glyph atlas at 4096² (see vendor/epaint/src/text/glyph_atlas.rs).
 [patch.crates-io]
 epaint = { path = "vendor/epaint" }
+# Patched MP4 demuxer: opens fragmented streams without reading the whole file and
+# seeks through the segment index (see "Mochy patch" in vendor/symphonia-format-isomp4).
+symphonia-format-isomp4 = { path = "vendor/symphonia-format-isomp4" }

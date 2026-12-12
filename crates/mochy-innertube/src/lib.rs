@@ -32,6 +32,7 @@ use thiserror::Error;
 pub mod account;
 pub mod auth;
 pub mod explore;
+pub mod podcast;
 pub mod js;
 pub mod parse;
 mod stream;

@@ -737,6 +737,31 @@ impl Db {
         )
     }
 
+    /// Most played songs whose id starts with `prefix` (e.g. `scl:` for
+    /// SoundCloud): lifetime `playCount`, then `totalPlayTime`; songs only
+    /// partly heard (play time but no counted play) come last.
+    pub fn most_played_with_prefix(&self, prefix: &str, limit: usize) -> StorageResult<Vec<Song>> {
+        let conn = self.conn();
+        let pattern = format!("{}%", prefix.replace('!', "!!").replace('%', "!%").replace('_', "!_"));
+        query_songs(
+            &conn,
+            &format!(
+                "SELECT {SONG_COLUMNS} FROM song s
+                 LEFT JOIN (SELECT song, SUM(count) AS total FROM playCount GROUP BY song) pc ON s.id = pc.song
+                 WHERE s.id LIKE ?1 ESCAPE '!' AND (COALESCE(pc.total, 0) > 0 OR s.totalPlayTime > 0)
+                 ORDER BY COALESCE(pc.total, 0) DESC, s.totalPlayTime DESC LIMIT ?2"
+            ),
+            params![pattern, limit as i64],
+        )
+    }
+
+    /// Every saved song whose id starts with `prefix` (e.g. `scl:`).
+    pub fn songs_with_id_prefix(&self, prefix: &str) -> StorageResult<Vec<Song>> {
+        let conn = self.conn();
+        let pattern = format!("{}%", prefix.replace('!', "!!").replace('%', "!%").replace('_', "!_"));
+        query_songs(&conn, &format!("SELECT {SONG_COLUMNS} FROM song s WHERE s.id LIKE ?1 ESCAPE '!'"), params![pattern])
+    }
+
     /// Lifetime play count of one song.
     pub fn play_count(&self, song_id: &str) -> StorageResult<u32> {
         let n: i64 = self.conn().query_row(

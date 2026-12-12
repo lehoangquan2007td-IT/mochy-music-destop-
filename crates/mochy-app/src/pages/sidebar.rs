@@ -46,6 +46,8 @@ pub fn show(ui: &mut Ui, cx: &mut Ctx, route: &Route, playlists: &[Playlist], lo
     let sec = route.section();
     let items = [
         (Icon::Home, tr("Home"), Route::Home, 0u8),
+        (Icon::Cloud, "SoundCloud", Route::SoundCloud, 10),
+        (Icon::Mic, tr("Podcasts"), Route::Podcasts, 9),
         (Icon::Compass, tr("Explore"), Route::Explore, 5),
         (Icon::Search, tr("Search"), Route::Search, 1),
         (Icon::Library, tr("Library"), Route::Library(LibTab::Songs), 2),

@@ -63,6 +63,11 @@ pub enum Icon {
     History,
     /// "Put in the field": an arrow to the top-left corner.
     ArrowUpLeft,
+    // ---- podcasts ----
+    /// Podcasts: a studio microphone.
+    Mic,
+    /// SoundCloud tab.
+    Cloud,
 }
 
 /// Map unit coordinates (0..1) into `r`.
@@ -466,6 +471,38 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             let a = p(r, 0.28, 0.28);
             seg(a, p(r, 0.76, 0.76));
             line(vec![p(r, 0.28, 0.62), a, p(r, 0.62, 0.28)]);
+        }
+        Icon::Mic => {
+            // Capsule head, cradle arc, stem and base.
+            let head = Rect::from_min_max(p(r, 0.36, 0.10), p(r, 0.64, 0.58));
+            painter.rect_stroke(head, egui::CornerRadius::same((head.width() / 2.0) as u8), st, egui::StrokeKind::Middle);
+            let c = p(r, 0.5, 0.42);
+            let pts: Vec<Pos2> = (0..=12)
+                .map(|i| {
+                    let a = std::f32::consts::PI * i as f32 / 12.0;
+                    c + vec2(a.cos(), a.sin()) * 0.24 * s
+                })
+                .collect();
+            line(pts);
+            seg(p(r, 0.5, 0.66), p(r, 0.5, 0.84));
+            seg(p(r, 0.34, 0.86), p(r, 0.66, 0.86));
+        }
+        Icon::Cloud => {
+            // Three bumps (small left, big middle, right) over a flat base.
+            let arc = |cx: f32, cy: f32, rad: f32, from: f32, to: f32| -> Vec<Pos2> {
+                let c = p(r, cx, cy);
+                (0..=10)
+                    .map(|i| {
+                        let a = (from + (to - from) * i as f32 / 10.0).to_radians();
+                        c + vec2(a.cos(), a.sin()) * rad * s
+                    })
+                    .collect()
+            };
+            let mut pts = arc(0.27, 0.58, 0.15, 90.0, 260.0);
+            pts.extend(arc(0.50, 0.47, 0.22, 205.0, 335.0));
+            pts.extend(arc(0.72, 0.57, 0.16, 265.0, 450.0));
+            pts.push(pts[0]);
+            line(pts);
         }
     }
 }

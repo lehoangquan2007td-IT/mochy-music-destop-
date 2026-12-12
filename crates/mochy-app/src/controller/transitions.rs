@@ -230,7 +230,9 @@ impl PlayerController {
         }
         let Some((uid, song)) = want else { return };
         let current = self.current().cloned();
-        let (source, info, loudness_db, format) = if let Some(path) = song.local_path.clone().or_else(|| crate::downloads::offline_file(&song)) {
+        let (source, info, loudness_db, format) = if let Some(path) =
+            song.local_path.clone().or_else(|| crate::downloads::offline_file(&song)).or_else(|| crate::soundcloud::cached_file(&song))
+        {
             if !path.exists() {
                 return;
             }

@@ -1,0 +1,52 @@
+scl-stream — MIT-0 (MIT No Attribution)
+Copyright (c) 2026 scl-stream contributors
+
+--------------------------------------------------------------------------
+MÔ TẢ CHỨC NĂNG (phần giới thiệu, không phải điều khoản pháp lý)
+--------------------------------------------------------------------------
+
+scl-stream là một crate Rust + CLI độc lập để tích hợp việc nghe nhạc
+SoundCloud vào ứng dụng khác. Các chức năng chính:
+
+  - Tự lấy public client_id của SoundCloud từ env, cache đĩa, hydration
+    payload hoặc JS bundle; tự refresh khi bị 401/403.
+  - Search track/artist, lấy metadata track, playlist và user qua API v2.
+  - Resolve track thành URL HLS hoặc progressive MP3 từ transcoding.
+  - Thử lần lượt mọi transcoding, có chế độ ưu tiên progressive khi HLS
+    CDN bị chặn.
+  - Proxy media qua localhost: forward Range, thêm CORS và rewrite HLS
+    playlist để player trong browser phát được.
+  - Cache stream có TTL và giới hạn kích thước; retry API khi gặp 429/5xx.
+  - CLI, demo player bằng hls.js, và library API để nhúng vào Rust/Tauri.
+
+Mục đích của giấy phép này là để bạn có thể dùng, sửa, đóng gói, bán,
+nhúng vào sản phẩm thương mại hoặc mã nguồn mở, phân phối lại, đổi tên,
+hoặc dùng cho bất kỳ mục đích nào — không cần xin phép, không cần trả phí,
+không bắt buộc ghi công. Bạn không phải giữ file này khi phân phối lại.
+
+Đây không phải sản phẩm chính thức của SoundCloud. SoundCloud, tên và logo
+của họ thuộc về chủ sở hữu tương ứng. Hãy tuân thủ điều khoản SoundCloud
+và bản quyền nội dung khi sử dụng.
+
+Bản tiếng Anh dưới đây là nội dung giấy phép chính thức.
+
+--------------------------------------------------------------------------
+MIT No Attribution
+--------------------------------------------------------------------------
+
+Copyright 2026 scl-stream contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to
+deal in the Software without restriction, including without limitation the
+rights to use, copy, modify, merge, publish, distribute, sublicense, and/or
+sell copies of the Software, and to permit persons to whom the Software is
+furnished to do so.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

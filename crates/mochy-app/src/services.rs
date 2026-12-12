@@ -45,6 +45,10 @@ pub enum AppMsg {
     Tray(crate::tray::TrayCmd),
     /// GitHub Releases auto-updater progress / result.
     Update(crate::updater::UpdateMsg),
+    // ---- podcasts ----
+    Podcast(crate::podcast::PodcastMsg),
+    // ---- SoundCloud ----
+    SoundCloud(crate::soundcloud::SclMsg),
 }
 
 pub enum LibraryMsg {

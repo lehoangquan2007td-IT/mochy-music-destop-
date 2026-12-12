@@ -61,6 +61,10 @@ pub enum Action {
     // ---- library/explore/stats ----
     /// Explore / library / stats intents, handled by `crate::browse::BrowseState`.
     Browse(crate::browse::BrowseAction),
+    // ---- podcasts ----
+    Podcast(crate::podcast::PodcastAction),
+    // ---- SoundCloud ----
+    SoundCloud(crate::soundcloud::SclAction),
 }
 
 /// Remote/async data slot.

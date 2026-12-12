@@ -1,0 +1,740 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>scl stream — SoundCloud demo</title>
+  <script src="https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js"></script>
+  <style>
+    :root {
+      --bg: #f2efe6;
+      --ink: #111111;
+      --card: #ffffff;
+      --accent: #ffd43b;
+      --muted: #6b6b6b;
+      --danger: #c92a2a;
+      --shadow: 6px 6px 0 var(--ink);
+      --border: 2px solid var(--ink);
+    }
+
+    * { box-sizing: border-box; }
+
+    html, body {
+      margin: 0;
+      min-height: 100%;
+      background:
+        radial-gradient(circle at 80% 0%, #e9e3d3 0, transparent 40%),
+        var(--bg);
+      color: var(--ink);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+
+    body { padding: 32px 20px 64px; }
+
+    header, main, footer { max-width: 980px; margin: 0 auto; }
+
+    header { margin-bottom: 28px; }
+
+    h1 {
+      margin: 0;
+      font-size: clamp(2rem, 5vw, 3.4rem);
+      letter-spacing: -0.06em;
+      text-transform: uppercase;
+    }
+
+    h1 span { color: var(--danger); }
+
+    header p {
+      margin: 6px 0 0;
+      color: var(--muted);
+      font-size: 0.95rem;
+    }
+
+    .tabs {
+      display: flex;
+      gap: 8px;
+      margin-top: 16px;
+    }
+
+    .tab {
+      padding: 8px 14px;
+      border: var(--border);
+      background: var(--card);
+      font-size: 0.74rem;
+      letter-spacing: 0.04em;
+      box-shadow: 3px 3px 0 #cfc8b6;
+    }
+
+    .tab.is-active {
+      background: var(--accent);
+      box-shadow: 3px 3px 0 var(--ink);
+    }
+
+    form {
+      display: flex;
+      gap: 10px;
+      margin: 22px 0 18px;
+    }
+
+    input[type="search"] {
+      flex: 1;
+      min-width: 0;
+      padding: 14px 16px;
+      border: var(--border);
+      background: var(--card);
+      font: inherit;
+      box-shadow: 4px 4px 0 var(--ink);
+      outline: none;
+    }
+
+    input[type="search"]:focus { background: #fffdf2; }
+
+    button {
+      padding: 14px 22px;
+      border: var(--border);
+      background: var(--accent);
+      font: inherit;
+      font-weight: 700;
+      text-transform: uppercase;
+      cursor: pointer;
+      box-shadow: 4px 4px 0 var(--ink);
+      transition: transform 80ms ease, box-shadow 80ms ease;
+    }
+
+    button:hover { transform: translate(-1px, -1px); box-shadow: 5px 5px 0 var(--ink); }
+    button:active { transform: translate(2px, 2px); box-shadow: 2px 2px 0 var(--ink); }
+
+    #status {
+      min-height: 1.4em;
+      margin: 12px 0 18px;
+      color: var(--muted);
+    }
+
+    #status[data-kind="error"] { color: var(--danger); font-weight: 700; }
+
+    .results {
+      list-style: none;
+      padding: 0;
+      margin: 0 0 26px;
+      display: grid;
+      gap: 10px;
+    }
+
+    .results button {
+      width: 100%;
+      display: grid;
+      grid-template-columns: 46px 1fr auto;
+      gap: 14px;
+      align-items: center;
+      padding: 12px 14px;
+      background: var(--card);
+      text-align: left;
+      text-transform: none;
+      font-weight: 400;
+      box-shadow: 4px 4px 0 #cfc8b6;
+    }
+
+    .results button:hover { background: #fffbe8; }
+
+    .result-thumb {
+      position: relative;
+      display: block;
+      width: 46px;
+      height: 46px;
+      border: var(--border);
+      background: var(--accent);
+    }
+
+    .result-thumb img {
+      display: block;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }
+
+    .result-index {
+      position: absolute;
+      top: -8px;
+      left: -8px;
+      display: grid;
+      place-items: center;
+      min-width: 20px;
+      height: 20px;
+      padding: 0 4px;
+      border: var(--border);
+      background: var(--accent);
+      font-weight: 700;
+      font-size: 0.62rem;
+      z-index: 1;
+    }
+
+    .result-title { font-weight: 700; overflow-wrap: anywhere; }
+    .result-artist { color: var(--muted); font-size: 0.82rem; }
+    .result-duration { color: var(--muted); font-size: 0.82rem; white-space: nowrap; }
+
+    #home { margin-bottom: 30px; }
+
+    .home-heading h2 {
+      margin: 0;
+      font-size: clamp(1.5rem, 3vw, 2.1rem);
+      letter-spacing: -0.04em;
+      text-transform: uppercase;
+    }
+
+    .home-heading p {
+      margin: 4px 0 0;
+      color: var(--muted);
+      font-size: 0.9rem;
+    }
+
+    #home-hint {
+      margin: 14px 0 18px;
+      color: var(--muted);
+      font-size: 0.85rem;
+    }
+
+    #home-hint[data-kind="error"] { color: var(--danger); font-weight: 700; }
+
+    .home-section { margin-bottom: 28px; }
+
+    .home-section-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 14px;
+      margin-bottom: 10px;
+      padding-bottom: 8px;
+      border-bottom: 1px dashed #b9b2a0;
+    }
+
+    .home-section-head h3 {
+      margin: 0;
+      font-size: 1.05rem;
+      text-transform: uppercase;
+      letter-spacing: 0.02em;
+    }
+
+    .home-section-head p {
+      margin: 0;
+      color: var(--muted);
+      font-size: 0.78rem;
+      text-align: right;
+    }
+
+    .home-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+      gap: 14px;
+    }
+
+    .home-card {
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      width: 100%;
+      padding: 0;
+      border: 0;
+      background: transparent;
+      box-shadow: none;
+      text-align: left;
+      text-transform: none;
+      font-weight: 400;
+      cursor: pointer;
+    }
+
+    .home-card:hover,
+    .home-card:active {
+      transform: none;
+      box-shadow: none;
+      background: transparent;
+    }
+
+    .home-cover {
+      display: grid;
+      place-items: center;
+      width: 100%;
+      aspect-ratio: 1;
+      overflow: hidden;
+      border: var(--border);
+      background: var(--accent);
+      box-shadow: 4px 4px 0 #cfc8b6;
+      font-size: 1.6rem;
+    }
+
+    .home-card:hover .home-cover {
+      box-shadow: 4px 4px 0 var(--ink);
+      background: #fffbe8;
+    }
+
+    .home-cover img {
+      display: block;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }
+
+    .home-track-title {
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+      font-weight: 700;
+      font-size: 0.84rem;
+      line-height: 1.35;
+      overflow-wrap: anywhere;
+    }
+
+    .home-track-artist {
+      overflow: hidden;
+      color: var(--muted);
+      font-size: 0.76rem;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    #player-card {
+      position: relative;
+      overflow: hidden;
+      border: var(--border);
+      background: var(--card);
+      box-shadow: var(--shadow);
+      padding: 20px;
+    }
+
+    /* Blurred artwork backdrop, similar to a "now playing" banner. */
+    #player-card::before {
+      content: "";
+      position: absolute;
+      inset: -24px;
+      background-image: var(--artwork, none);
+      background-size: cover;
+      background-position: center;
+      filter: blur(26px) saturate(1.35);
+      opacity: 0.22;
+      pointer-events: none;
+    }
+
+    #player-card > * { position: relative; }
+
+    .player-head {
+      display: flex;
+      justify-content: space-between;
+      gap: 16px;
+      align-items: center;
+      margin-bottom: 14px;
+    }
+
+    .cover {
+      width: 116px;
+      height: 116px;
+      flex: 0 0 auto;
+      object-fit: cover;
+      border: var(--border);
+      background: #e7e1d1;
+      box-shadow: 4px 4px 0 var(--ink);
+    }
+
+    .cover[hidden] { display: none; }
+
+    .player-text { flex: 1; min-width: 0; }
+
+    .label {
+      font-size: 0.7rem;
+      letter-spacing: 0.18em;
+      color: var(--muted);
+    }
+
+    #now-title { margin: 4px 0 2px; font-size: 1.15rem; overflow-wrap: anywhere; }
+    #now-artist { margin: 0; color: var(--muted); font-size: 0.85rem; }
+
+    .badge {
+      display: inline-block;
+      padding: 6px 10px;
+      border: var(--border);
+      background: var(--accent);
+      font-size: 0.72rem;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+    }
+
+    audio { width: 100%; margin-top: 4px; }
+
+    footer {
+      margin-top: 36px;
+      padding-top: 14px;
+      border-top: 1px dashed #b9b2a0;
+      color: var(--muted);
+      font-size: 0.78rem;
+      line-height: 1.7;
+    }
+
+    code { background: #e7e1d1; padding: 1px 5px; }
+
+    @media (max-width: 620px) {
+      body { padding: 20px 12px 48px; }
+      form { flex-direction: column; }
+      .results button { grid-template-columns: 42px 1fr; }
+      .result-duration { grid-column: 2; }
+      .home-section-head { display: block; }
+      .home-section-head p { text-align: left; margin-top: 3px; }
+      .player-head { flex-wrap: wrap; }
+      .cover { width: 84px; height: 84px; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>scl<span>·</span>stream</h1>
+    <p>SoundCloud streaming demo — Rust proxy + hls.js. Search, resolve, play.</p>
+    <nav class="tabs" aria-label="Chế độ xem">
+      <button type="button" id="tab-home" class="tab is-active">Khám phá</button>
+      <button type="button" id="tab-search" class="tab">Tìm kiếm</button>
+    </nav>
+  </header>
+
+  <main>
+    <form id="search-form">
+      <input id="search-input" type="search" placeholder="Tìm track trên SoundCloud… (vd: radiohead)" autocomplete="off" required>
+      <button type="submit">Search</button>
+    </form>
+
+    <p id="status">Đang tải đề xuất nhạc Việt…</p>
+
+    <section id="home" aria-label="Đề xuất nhạc Việt">
+      <div class="home-heading">
+        <h2>Khám phá</h2>
+        <p>Đề xuất mặc định dành cho bạn</p>
+      </div>
+      <p id="home-hint">Đang tải đề xuất…</p>
+      <div id="home-sections"></div>
+    </section>
+
+    <ul id="results" class="results"></ul>
+
+    <section id="player-card" hidden>
+      <div class="player-head">
+        <img id="now-artwork" class="cover" alt="Ảnh bìa track" referrerpolicy="no-referrer" hidden>
+        <div class="player-text">
+          <span class="label">NOW PLAYING</span>
+          <h2 id="now-title">—</h2>
+          <p id="now-artist"></p>
+        </div>
+        <span id="badge" class="badge">HLS</span>
+      </div>
+      <audio id="player" controls preload="auto"></audio>
+    </section>
+  </main>
+
+  <footer>
+    Rust endpoints: <code>/api/home</code> · <code>/api/search?q=…</code> ·
+    <code>/api/resolve?track=…</code> · media proxy: <code>/stream/…</code>,
+    <code>/hls/…</code> · <code>/health</code>.
+    Signed SoundCloud URLs expire; the server re-resolves and caches for 55 minutes.
+  </footer>
+
+  <script>
+    const searchForm = document.getElementById("search-form");
+    const searchInput = document.getElementById("search-input");
+    const statusElement = document.getElementById("status");
+    const resultsElement = document.getElementById("results");
+    const homeElement = document.getElementById("home");
+    const homeHint = document.getElementById("home-hint");
+    const homeSectionsElement = document.getElementById("home-sections");
+    const tabHome = document.getElementById("tab-home");
+    const tabSearch = document.getElementById("tab-search");
+    const playerCard = document.getElementById("player-card");
+    const player = document.getElementById("player");
+    const nowArtwork = document.getElementById("now-artwork");
+    const nowTitle = document.getElementById("now-title");
+    const nowArtist = document.getElementById("now-artist");
+    const badge = document.getElementById("badge");
+
+    let hls = null;
+    let homeLoading = false;
+
+    function setArtwork(url) {
+      if (url) {
+        nowArtwork.src = url;
+        nowArtwork.hidden = false;
+        playerCard.style.setProperty("--artwork", `url(${JSON.stringify(url)})`);
+      } else {
+        nowArtwork.hidden = true;
+        nowArtwork.removeAttribute("src");
+        playerCard.style.removeProperty("--artwork");
+      }
+    }
+
+    nowArtwork.addEventListener("error", () => setArtwork(null));
+
+    function setStatus(message, kind = "info") {
+      statusElement.textContent = message;
+      statusElement.dataset.kind = kind;
+    }
+
+    function formatDuration(durationMs) {
+      if (!durationMs) return "";
+      const totalSeconds = Math.floor(durationMs / 1000);
+      const minutes = Math.floor(totalSeconds / 60);
+      const seconds = String(totalSeconds % 60).padStart(2, "0");
+      return `${minutes}:${seconds}`;
+    }
+
+    async function readJson(response) {
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        throw new Error(data.error || `HTTP ${response.status}`);
+      }
+      return data;
+    }
+
+    function createHomeCard(track) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "home-card";
+      button.title = `${track.title} — ${track.artist}`;
+
+      const cover = document.createElement("span");
+      cover.className = "home-cover";
+
+      if (track.artwork_url_thumbnail) {
+        const image = document.createElement("img");
+        image.src = track.artwork_url_thumbnail;
+        image.alt = "";
+        image.loading = "lazy";
+        image.decoding = "async";
+        image.referrerPolicy = "no-referrer";
+        cover.append(image);
+      } else {
+        cover.textContent = "♪";
+      }
+
+      const title = document.createElement("span");
+      title.className = "home-track-title";
+      title.textContent = track.title;
+
+      const artist = document.createElement("span");
+      artist.className = "home-track-artist";
+      artist.textContent = track.artist;
+
+      button.append(cover, title, artist);
+      button.addEventListener("click", () => play(track.id, track.permalink_url));
+      return button;
+    }
+
+    async function loadHome() {
+      if (homeLoading) return;
+      homeLoading = true;
+      homeHint.textContent = "Đang tải đề xuất…";
+      homeHint.removeAttribute("data-kind");
+
+      try {
+        const response = await fetch("/api/home");
+        const feed = await readJson(response);
+        const sections = feed.sections || [];
+
+        if (!sections.length) {
+          homeHint.textContent = "Chưa có đề xuất nhạc Việt.";
+          return;
+        }
+
+        homeSectionsElement.replaceChildren();
+
+        for (const section of sections) {
+          const sectionElement = document.createElement("section");
+          sectionElement.className = "home-section";
+
+          const head = document.createElement("div");
+          head.className = "home-section-head";
+
+          const title = document.createElement("h3");
+          title.textContent = section.title;
+
+          const subtitle = document.createElement("p");
+          subtitle.textContent = section.subtitle;
+
+          head.append(title, subtitle);
+
+          const grid = document.createElement("div");
+          grid.className = "home-grid";
+          for (const track of section.tracks) {
+            grid.append(createHomeCard(track));
+          }
+
+          sectionElement.append(head, grid);
+          homeSectionsElement.append(sectionElement);
+        }
+
+        homeHint.textContent = `${sections.length} chủ đề — bấm vào một bài để phát.`;
+        setStatus("Đề xuất nhạc Việt đã sẵn sàng.");
+      } catch (error) {
+        homeHint.textContent = `Không tải được đề xuất: ${error.message}`;
+        homeHint.dataset.kind = "error";
+        setStatus("Không tải được trang chủ.", "error");
+      } finally {
+        homeLoading = false;
+      }
+    }
+
+    function setTab(mode) {
+      const home = mode === "home";
+      tabHome.classList.toggle("is-active", home);
+      tabSearch.classList.toggle("is-active", !home);
+      homeElement.hidden = !home;
+
+      if (home) {
+        resultsElement.replaceChildren();
+        setStatus(homeSectionsElement.childElementCount
+          ? "Đề xuất nhạc Việt đã sẵn sàng."
+          : "Đang tải đề xuất nhạc Việt…");
+        if (!homeSectionsElement.childElementCount) {
+          loadHome();
+        }
+      } else {
+        searchInput.focus();
+      }
+    }
+
+    async function search(query) {
+      setStatus("Đang tìm trên SoundCloud…");
+      setTab("search");
+      resultsElement.replaceChildren();
+
+      try {
+        const response = await fetch(`/api/search?q=${encodeURIComponent(query)}&limit=20`);
+        const tracks = await readJson(response);
+
+        if (!tracks.length) {
+          setStatus("Không tìm thấy track nào.", "error");
+          return;
+        }
+
+        setStatus(`${tracks.length} kết quả — bấm vào một track để phát.`);
+
+        tracks.forEach((track, index) => {
+          const item = document.createElement("li");
+          const button = document.createElement("button");
+          button.type = "button";
+
+          const thumb = document.createElement("span");
+          thumb.className = "result-thumb";
+
+          if (track.artwork_url_thumbnail) {
+            const image = document.createElement("img");
+            image.src = track.artwork_url_thumbnail;
+            image.alt = "";
+            image.loading = "lazy";
+            image.decoding = "async";
+            image.referrerPolicy = "no-referrer";
+            thumb.append(image);
+          }
+
+          const indexElement = document.createElement("span");
+          indexElement.className = "result-index";
+          indexElement.textContent = String(index + 1).padStart(2, "0");
+          thumb.append(indexElement);
+
+          const text = document.createElement("span");
+          const titleElement = document.createElement("span");
+          titleElement.className = "result-title";
+          titleElement.textContent = track.title;
+          const artistElement = document.createElement("span");
+          artistElement.className = "result-artist";
+          artistElement.textContent = ` — ${track.artist}`;
+          text.append(titleElement, artistElement);
+
+          const durationElement = document.createElement("span");
+          durationElement.className = "result-duration";
+          durationElement.textContent = formatDuration(track.duration_ms);
+
+          button.append(thumb, text, durationElement);
+          button.addEventListener("click", () => play(track.id, track.permalink_url));
+          item.append(button);
+          resultsElement.append(item);
+        });
+      } catch (error) {
+        setStatus(`Lỗi tìm kiếm: ${error.message}`, "error");
+      }
+    }
+
+    async function resolvePlayable(trackId, permalink, prefer) {
+      const params = new URLSearchParams({ track: String(trackId) });
+      if (prefer) params.set("prefer", prefer);
+
+      let response = await fetch(`/api/resolve?${params}`);
+      if (!response.ok && permalink) {
+        setStatus("API track bị chặn — thử resolve qua trang SoundCloud…");
+        const fallback = new URLSearchParams({ url: permalink });
+        if (prefer) fallback.set("prefer", prefer);
+        response = await fetch(`/api/resolve?${fallback}`);
+      }
+
+      return readJson(response);
+    }
+
+    async function play(trackId, permalink, prefer = "") {
+      setStatus(prefer
+        ? "HLS lỗi — đang thử progressive MP3…"
+        : "Đang resolve stream URL…");
+      playerCard.hidden = false;
+
+      try {
+        const data = await resolvePlayable(trackId, permalink, prefer);
+
+        nowTitle.textContent = data.track.title;
+        nowArtist.textContent = data.track.artist;
+        setArtwork(data.track.artwork_url);
+        badge.textContent = data.protocol.toUpperCase();
+
+        if (hls) {
+          hls.destroy();
+          hls = null;
+        }
+
+        player.pause();
+        player.removeAttribute("src");
+        player.load();
+
+        if (data.protocol === "hls" && window.Hls && window.Hls.isSupported()) {
+          const instance = new window.Hls({ enableWorker: true });
+          hls = instance;
+          instance.on(window.Hls.Events.ERROR, (_event, payload) => {
+            if (!payload.fatal || hls !== instance) return;
+
+            hls.destroy();
+            hls = null;
+
+            if (!prefer && data.track.id) {
+              setStatus(`HLS lỗi (${payload.details}) — thử progressive MP3…`, "error");
+              play(data.track.id, data.track.permalink_url, "progressive");
+            } else {
+              setStatus(`Lỗi HLS: ${payload.type}/${payload.details}`, "error");
+            }
+          });
+          instance.attachMedia(player);
+          instance.loadSource(data.stream_url);
+        } else {
+          player.src = data.stream_url;
+        }
+
+        await player.play().catch(() => {});
+        setStatus(`Đang phát: ${data.track.title} — ${data.track.artist}`);
+      } catch (error) {
+        setStatus(`Lỗi resolve: ${error.message}`, "error");
+      }
+    }
+
+    searchForm.addEventListener("submit", (event) => {
+      event.preventDefault();
+      const query = searchInput.value.trim();
+      if (query) {
+        search(query);
+      }
+    });
+
+    tabHome.addEventListener("click", () => setTab("home"));
+    tabSearch.addEventListener("click", () => setTab("search"));
+
+    loadHome();
+  </script>
+</body>
+</html>

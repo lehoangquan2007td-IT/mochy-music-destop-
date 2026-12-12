@@ -109,6 +109,15 @@ pub enum Route {
     /// The Mochy page (Android `ProfileScreen`): the profile ID card, the
     /// profile page opening out of it, listening time, about, settings.
     Mochy,
+    // ---- podcasts ----
+    /// Podcasts tab (topics, shows, latest episodes).
+    Podcasts,
+    /// A podcast show page (`MPSP…` browse id).
+    PodcastShow(String),
+    /// SoundCloud tab (home feed + search).
+    SoundCloud,
+    /// A SoundCloud uploader's profile (user id).
+    SoundCloudUser(u64),
 }
 
 impl Route {
@@ -124,6 +133,8 @@ impl Route {
             Route::Stats => 6,
             Route::Taste => 7,
             Route::Mochy => 8,
+            Route::Podcasts | Route::PodcastShow(_) => 9,
+            Route::SoundCloud | Route::SoundCloudUser(_) => 10,
         }
     }
 }

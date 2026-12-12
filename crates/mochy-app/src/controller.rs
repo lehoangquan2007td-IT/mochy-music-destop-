@@ -488,6 +488,27 @@ impl PlayerController {
             return;
         }
 
+        // A SoundCloud song: its downloaded file (fetched now when needed), or its MP3 stream.
+        if let Some(track_id) = crate::soundcloud::parse_song_id(&song.id) {
+            let duration = song.duration_secs;
+            svc.rt.clone().spawn(async move {
+                let info = TrackInfo { duration_secs: duration, video_id: None, replay_gain_db: None, replay_peak: None };
+                let result = crate::soundcloud::prepare(track_id).await.map(|p| match p {
+                    crate::soundcloud::Playable::File { path, label } => {
+                        Prepared { source: TrackSource::Local { path }, info, loudness_db: None, format: Some(label) }
+                    }
+                    crate::soundcloud::Playable::Stream { url, label } => Prepared {
+                        source: TrackSource::Remote { url, headers: vec![("User-Agent".into(), scl_stream::BROWSER_USER_AGENT.into())] },
+                        info,
+                        loudness_db: None,
+                        format: Some(label),
+                    },
+                });
+                svc.bus.send(AppMsg::Prepared { generation, uid, result });
+            });
+            return;
+        }
+
         // A song from a song-source module (Settings → Modules): ask it for the stream.
         if crate::modules::parse_song_id(&song.id).is_some() {
             let meta = mochy_core::models::TrackMeta::from(&song);
@@ -772,6 +793,15 @@ impl PlayerController {
     fn maybe_prefetch(&mut self) {
         let Some(idx) = self.queue.peek_next(true) else { return };
         let Some(next) = self.queue.entries().get(idx) else { return };
+        // SoundCloud: download the next song now, so it starts / crossfades at once
+        if let Some(track_id) = crate::soundcloud::parse_song_id(&next.song.id) {
+            if self.prefetch_requested.insert(next.song.id.clone())
+                && let Some(svc) = &self.svc
+            {
+                crate::soundcloud::prefetch(&svc.rt, track_id);
+            }
+            return;
+        }
         let Some(vid) = next.song.video_id.clone() else { return };
         if next.song.is_local() || !self.prefetch_requested.insert(vid.clone()) {
             return;

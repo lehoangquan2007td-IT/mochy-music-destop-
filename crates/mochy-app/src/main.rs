@@ -30,11 +30,13 @@ mod modules;
 mod nav;
 mod pages;
 mod playlist_cover;
+mod podcast;
 // Profiles and the Mochy page
 mod profile;
 mod queue;
 mod services;
 mod smoke;
+mod soundcloud;
 mod songedit;
 mod stream_facts;
 mod taste;
