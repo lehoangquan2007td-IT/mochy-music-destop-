@@ -15,6 +15,7 @@ pub mod api;
 pub mod artwork;
 pub mod client_id;
 pub mod client_id_cache;
+pub mod discover;
 pub mod error;
 pub mod home;
 pub mod hls;
@@ -29,6 +30,7 @@ pub use artwork::{
     artwork_large, artwork_thumbnail, resize_artwork_url, ARTWORK_LARGE_SUFFIX,
     ARTWORK_THUMBNAIL_SUFFIX,
 };
+pub use discover::{fetch_set, mixed_selections, related_tracks, Selection, SetPage, SetSummary};
 pub use error::{Error, Result};
 pub use hls::{download_hls, HlsAudio, HlsContainer};
 pub use hls_file::{HlsFileServer, OpenedFile};
@@ -44,6 +46,6 @@ pub use stream::{
     StreamPreference,
 };
 pub use types::{
-    Collection, Media, Playlist, ResolveResult, ResolvedStream, StreamProtocol, StreamResponse,
+    Collection, Media, Playlist, PublisherMetadata, ResolveResult, ResolvedStream, StreamProtocol, StreamResponse,
     Track, TrackSummary, Transcoding, TranscodingFormat, User,
 };

@@ -68,6 +68,8 @@ pub enum Icon {
     Mic,
     /// SoundCloud tab.
     Cloud,
+    /// YouTube audio tab: headphones.
+    Headphones,
 }
 
 /// Map unit coordinates (0..1) into `r`.
@@ -503,6 +505,21 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             pts.extend(arc(0.72, 0.57, 0.16, 265.0, 450.0));
             pts.push(pts[0]);
             line(pts);
+        }
+        Icon::Headphones => {
+            // Headband arc over two rounded ear cups.
+            let c = p(r, 0.5, 0.56);
+            let band: Vec<Pos2> = (0..=16)
+                .map(|i| {
+                    let a = std::f32::consts::PI * (1.0 + i as f32 / 16.0);
+                    c + vec2(a.cos() * 0.34, a.sin() * 0.36) * s
+                })
+                .collect();
+            line(band);
+            for x in [0.16, 0.66] {
+                let cup = Rect::from_min_max(p(r, x, 0.54), p(r, x + 0.18, 0.86));
+                painter.rect_stroke(cup, egui::CornerRadius::same((cup.width() * 0.4) as u8), st, egui::StrokeKind::Middle);
+            }
         }
     }
 }

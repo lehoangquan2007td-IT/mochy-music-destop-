@@ -114,10 +114,19 @@ pub enum Route {
     Podcasts,
     /// A podcast show page (`MPSP…` browse id).
     PodcastShow(String),
+    // ---- YouTube audio ----
+    /// YouTube audio tab (stories, audiobooks, talks from youtube.com).
+    Listen,
+    /// A youtube.com channel (`UC…`).
+    ListenChannel(String),
+    /// A youtube.com playlist / series (`PL…`).
+    ListenPlaylist(String),
     /// SoundCloud tab (home feed + search).
     SoundCloud,
     /// A SoundCloud uploader's profile (user id).
     SoundCloudUser(u64),
+    /// A SoundCloud playlist: id, or system playlist urn (`soundcloud:system-playlists:…`).
+    SoundCloudSet(String),
 }
 
 impl Route {
@@ -134,7 +143,8 @@ impl Route {
             Route::Taste => 7,
             Route::Mochy => 8,
             Route::Podcasts | Route::PodcastShow(_) => 9,
-            Route::SoundCloud | Route::SoundCloudUser(_) => 10,
+            Route::SoundCloud | Route::SoundCloudUser(_) | Route::SoundCloudSet(_) => 10,
+            Route::Listen | Route::ListenChannel(_) | Route::ListenPlaylist(_) => 11,
         }
     }
 }

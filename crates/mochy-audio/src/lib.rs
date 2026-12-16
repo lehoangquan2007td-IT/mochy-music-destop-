@@ -75,6 +75,9 @@ pub struct TrackInfo {
     pub replay_gain_db: Option<f32>,
     /// ReplayGain track peak (0–1+).
     pub replay_peak: Option<f32>,
+    /// Start this far in (seconds): a track picked up again on another
+    /// source after its stream failed.
+    pub start_secs: f64,
 }
 
 #[derive(Debug, Clone)]

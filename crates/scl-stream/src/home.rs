@@ -224,9 +224,13 @@ mod tests {
                         protocol: "progressive".to_string(),
                         mime_type: "audio/mpeg".to_string(),
                     },
+                    snipped: false,
+                    duration: None,
                 }],
             }),
             track_authorization: None,
+            policy: None,
+            publisher_metadata: None,
         };
 
         assert!(is_home_candidate(&short("Nơi Này Có Anh", 240_000)));

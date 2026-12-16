@@ -147,6 +147,8 @@ pub struct MochyApp {
     podcast: crate::podcast::PodcastState,
     /// SoundCloud tab.
     soundcloud: crate::soundcloud::SoundCloudState,
+    /// YouTube audio tab + channel / series pages.
+    listen: crate::listen::ListenState,
     /// Notification-area icon (run in background).
     tray: crate::tray::Tray,
     /// Window hidden to the tray; the app keeps playing.
@@ -335,6 +337,7 @@ impl MochyApp {
             browse: Default::default(),
             podcast: Default::default(),
             soundcloud: Default::default(),
+            listen: Default::default(),
         };
         app.accent_applied.1 = app.settings.appearance.pure_black;
         app.load_home();
@@ -451,7 +454,8 @@ impl MochyApp {
                 self.refresh_playlist_songs(&id);
             }
             r @ (Route::Podcasts | Route::PodcastShow(_)) => self.podcast.ensure(&r, &self.svc),
-            r @ (Route::SoundCloud | Route::SoundCloudUser(_)) => self.soundcloud.ensure(&r, &self.svc),
+            r @ (Route::SoundCloud | Route::SoundCloudUser(_) | Route::SoundCloudSet(_)) => self.soundcloud.ensure(&r, &self.svc),
+            r @ (Route::Listen | Route::ListenChannel(_) | Route::ListenPlaylist(_)) => self.listen.ensure(&r, &self.svc),
             r => self.browse.ensure(&r, &self.svc),
         }
     }
@@ -591,6 +595,7 @@ impl MochyApp {
                 crate::downloads::observe_prepared(&self.player, uid, &result);
                 self.player.on_prepared(generation, uid, result)
             }
+            AppMsg::Backup { uid, result } => self.player.on_backup(uid, result),
             AppMsg::Prefetched { video_id, stream } => self.player.on_prefetched(video_id, stream),
             AppMsg::Radio { seed, result, play_after } => self.player.on_radio(seed, result, play_after),
             AppMsg::QueueRestored { songs, index } => self.player.on_restored(songs, index),
@@ -650,6 +655,7 @@ impl MochyApp {
             }
             AppMsg::Update(m) => self.on_update_msg(ctx, m),
             AppMsg::Podcast(m) => self.podcast.on_msg(m, &self.svc),
+            AppMsg::Listen(m) => self.listen.on_msg(m, &self.svc),
             AppMsg::SoundCloud(m) => match self.soundcloud.on_msg(m, &self.svc) {
                 Some(crate::soundcloud::SclEffect::Relinked(list)) => {
                     for (id, artists) in list {
@@ -718,6 +724,8 @@ impl MochyApp {
             Action::Navigate(r) => {
                 // a SoundCloud uploader's "artist" page is their SoundCloud profile
                 let r = crate::soundcloud::reroute(r);
+                // a YouTube audio channel's "artist" page is the channel
+                let r = crate::listen::reroute(r);
                 // an uploader saved before uploaders were linked: look them up, then open the profile
                 if let Route::Artist(aid) | Route::LibraryArtist(aid) = &r
                     && let Some(track) = crate::soundcloud::track_for_artist(aid, self.player.queue.songs().chain(self.soundcloud.top.iter()))
@@ -783,11 +791,9 @@ impl MochyApp {
             }
             Action::PlaySong(s) | Action::StartRadio(s) => {
                 self.player.set_mixit_playlist(None);
-                if s.video_id.is_some() {
-                    self.player.play_with_radio(s);
-                } else {
-                    self.player.play_songs(vec![s], 0, false);
-                }
+                // with its radio (a SoundCloud song: its SoundCloud station);
+                // a local file just plays
+                self.player.play_with_radio(s);
             }
             Action::PlayNext(s) => {
                 self.toast(format!("{}: {}", tr("Playing next"), s.title));
@@ -934,6 +940,12 @@ impl MochyApp {
             Action::SoundCloud(a) => {
                 let route = self.nav.current().clone();
                 self.soundcloud.apply(a, &route, &self.svc);
+            }
+            Action::Listen(a) => {
+                let route = self.nav.current().clone();
+                for a in self.listen.apply(a, &route, &self.svc) {
+                    self.apply(a);
+                }
             }
         }
     }
@@ -1789,6 +1801,10 @@ impl MochyApp {
                         Route::PodcastShow(id) => crate::podcast::ui::show_page(ui, &mut cx, &self.podcast, id),
                         Route::SoundCloud => crate::soundcloud::ui::page(ui, &mut cx, &mut self.soundcloud),
                         Route::SoundCloudUser(id) => crate::soundcloud::ui::user_page(ui, &mut cx, &self.soundcloud, *id),
+                        Route::SoundCloudSet(key) => crate::soundcloud::ui::set_page(ui, &mut cx, &self.soundcloud, key),
+                        Route::Listen => crate::listen::ui::tab(ui, &mut cx, &mut self.listen),
+                        Route::ListenChannel(id) => crate::listen::ui::channel_page(ui, &mut cx, &self.listen, id),
+                        Route::ListenPlaylist(id) => crate::listen::ui::playlist_page(ui, &mut cx, &self.listen, id),
                     }
                 });
                 });
@@ -1925,6 +1941,12 @@ impl eframe::App for MochyApp {
         self.background_housekeeping(ctx);
         self.player.tick();
         self.track_change_housekeeping();
+        // YouTube audio: remember where a long video is (resume later)
+        if self.player.is_playing()
+            && let Some(s) = self.player.current().filter(|s| crate::listen::is_listen(s))
+        {
+            crate::listen::store::note(s, self.player.pos, self.player.duration);
+        }
         // SoundCloud songs saved before their uploader was kept: link it (once per track)
         self.soundcloud.relink(self.player.queue.songs(), &self.svc);
         self.media_housekeeping();
@@ -2049,6 +2071,7 @@ impl eframe::App for MochyApp {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         tracing::info!("shutting down");
+        crate::listen::store::flush();
         self.player.shutdown();
         // Save synchronously so nothing is lost.
         if let Err(e) = SettingsStore::open_default().save(&self.settings) {
@@ -2177,6 +2200,14 @@ impl MochyApp {
             ("podcast_show", Route::PodcastShow("MPSPPLd9hCvj34W5hZxGsu5etKF6bZ9w4Ap2hl".into()), 10.0),
             ("soundcloud", Route::SoundCloud, 10.0),
             ("soundcloud_user", Route::SoundCloudUser(158041479), 10.0),
+            ("soundcloud_discover", Route::SoundCloud, 10.0),
+            ("soundcloud_set", Route::SoundCloudSet("soundcloud:system-playlists:trending-by-genre:all-genres".into()), 10.0),
+            // ---- YouTube audio ----
+            ("listen", Route::Listen, 10.0),
+            ("listen_chinese", Route::Listen, 12.0),
+            ("listen_chinese2", Route::Listen, 3.0),
+            ("listen_channel", Route::ListenChannel("UCff5IhR2h6P0YlqxW8tLMTg".into()), 8.0),
+            ("listen_playlist", Route::ListenPlaylist("PL6ohHrHbM3xUJpydjDRfWrQLe78ciginM".into()), 8.0),
             // ---- settings hub ----
             ("settings_playback", Route::SettingsPage(crate::nav::SettingsPage::Playback), 3.0),
             ("settings_now_playing", Route::SettingsPage(crate::nav::SettingsPage::NowPlaying), 3.0),
@@ -2267,6 +2298,15 @@ impl MochyApp {
 fn search_shot_setup(ctx: &egui::Context, name: &str, st: &mut SearchState, data: &mut pages::Data) {
     {
         if !name.starts_with("search") {
+            // the SoundCloud page scrolled down to SoundCloud's Discover rows
+            let scroll: f32 = match name {
+                "soundcloud_discover" => 1250.0,
+                // the YouTube audio tab scrolled to its Chinese story block
+                "listen_chinese" => 2050.0,
+                "listen_chinese2" => 2750.0,
+                _ => 0.0,
+            };
+            crate::pages::search::SHOT_SCROLL.store(scroll.to_bits(), std::sync::atomic::Ordering::Relaxed);
             return;
         }
         // Narrow shots use the smallest window (phone layout), the rest the default one.
@@ -2478,21 +2518,22 @@ impl MochyApp {
 fn page_kind(from: &Route, from_pos: usize, to: &Route, to_pos: usize) -> crate::ui::motion::Kind {
     use crate::ui::motion::Kind;
     fn cover(r: &Route) -> bool {
-        matches!(r, Route::Album(_) | Route::Artist(_) | Route::Playlist(_) | Route::LocalPlaylist(_) | Route::LibraryAlbum(_) | Route::LibraryArtist(_) | Route::PodcastShow(_) | Route::SoundCloudUser(_))
+        matches!(r, Route::Album(_) | Route::Artist(_) | Route::Playlist(_) | Route::LocalPlaylist(_) | Route::LibraryAlbum(_) | Route::LibraryArtist(_) | Route::PodcastShow(_) | Route::SoundCloudUser(_) | Route::SoundCloudSet(_) | Route::ListenChannel(_) | Route::ListenPlaylist(_))
     }
-    // Sidebar order: Home, SoundCloud, Podcasts, Explore, Search, Library, Stats, Your taste, Audio Lab, Settings.
+    // Sidebar order: Home, SoundCloud, Podcasts, YouTube audio, Explore, Search, Library, Stats, Your taste, Audio Lab, Settings.
     fn order(r: &Route) -> i32 {
         match r.section() {
             0 => 0,
             10 => 1,
             9 => 2,
-            5 => 3,
-            1 => 4,
-            2 => 5,
-            6 => 6,
-            7 => 7,
-            3 => 8,
-            _ => 9,
+            11 => 3,
+            5 => 4,
+            1 => 5,
+            2 => 6,
+            6 => 7,
+            7 => 8,
+            3 => 9,
+            _ => 10,
         }
     }
     let back = to_pos < from_pos;

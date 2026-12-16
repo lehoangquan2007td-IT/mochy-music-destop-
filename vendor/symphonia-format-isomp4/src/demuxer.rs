@@ -313,6 +313,15 @@ impl IsoMp4Reader {
             return decode_error("isomp4: segment index does not point at a fragment");
         }
         let moof = self.iter.read_atom::<MoofAtom>()?;
+        // Step over the fragment's `mdat` header too, as `try_read_more_segments`
+        // does: samples are read from inside it, and the next atom read must
+        // start after it (else: "overread atom" at the next fragment).
+        while let Some(header) = self.iter.next_no_consume()? {
+            self.iter.consume_atom();
+            if header.atype == AtomType::MediaData {
+                break;
+            }
+        }
         let seg = MoofSegment::new_at(moof, mvex, first_ts);
         let first = seg.first_ts(track_num);
         // the movie segment stays first; later fragments are read from here on

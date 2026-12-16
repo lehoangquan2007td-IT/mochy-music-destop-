@@ -1,12 +1,12 @@
-//! The SoundCloud page (search field, then the home feed or the search
-//! results) and an uploader's profile page.
+//! The SoundCloud page (search field, then the home rows or the search
+//! results), an uploader's profile page and a playlist page.
 
 use std::sync::Arc;
 
 use egui::{Color32, CornerRadius, Rect, RichText, Sense, Ui, Vec2, pos2, vec2};
 use mochy_core::models::Song;
 
-use scl_stream::User;
+use scl_stream::{SetSummary, User};
 
 use super::{SclAction, SoundCloudState};
 use crate::actions::{Action, Ctx};
@@ -67,18 +67,59 @@ pub fn page(ui: &mut Ui, cx: &mut Ctx, st: &mut SoundCloudState) {
     ui.add_space(24.0);
 }
 
+/// Like soundcloud.com: rows from your own listening first, then
+/// SoundCloud's Discover rows, then the Vietnamese shelves.
 fn home(ui: &mut Ui, cx: &mut Ctx, st: &SoundCloudState) {
-    // the SoundCloud songs played most (shown once there are some)
+    if let Some((_, Slot::Ready(songs))) = &st.for_you
+        && !songs.is_empty()
+    {
+        shelf_row(ui, cx, "for_you", tr("More of what you like"), tr("Picked from what you play on SoundCloud"), songs);
+    }
+    if !st.recent.is_empty() {
+        shelf_row(ui, cx, "recent", tr("Recently played"), "", &st.recent);
+    }
     if !st.top.is_empty() {
         shelf_row(ui, cx, "top", tr("Your most played"), tr("The SoundCloud tracks you play the most"), &st.top);
     }
     if !guard(ui, cx, st.home.as_ref()) {
         return;
     }
-    let Some(Slot::Ready(shelves)) = &st.home else { return };
-    for shelf in shelves {
+    let Some(Slot::Ready(home)) = &st.home else { return };
+    for sel in &home.selections {
+        ui.label(RichText::new(selection_title(&sel.urn, &sel.title)).size(20.0).strong().color(widgets::TEXT));
+        ui.add_space(6.0);
+        set_cards(ui, cx, &sel.sets, ("scl_sel", &sel.urn));
+        ui.add_space(18.0);
+    }
+    for shelf in &home.shelves {
         shelf_row(ui, cx, &shelf.id, &shelf.title, &shelf.subtitle, &shelf.songs);
     }
+}
+
+/// SoundCloud's row titles, translated when known.
+fn selection_title<'a>(urn: &str, title: &'a str) -> &'a str {
+    match urn.rsplit(':').next().unwrap_or_default() {
+        "buzzing" => tr("Artists to watch out for"),
+        "personalised-curated-global" | "curated" => tr("Curated by SoundCloud"),
+        "trending-by-genre-playlists" => tr("Trending by genre"),
+        "charts-top" | "charts-trending" => tr("Charts"),
+        _ => title,
+    }
+}
+
+/// A scrolling row of playlist cards; a click opens the playlist.
+fn set_cards(ui: &mut Ui, cx: &mut Ctx, sets: &[SetSummary], salt: impl std::hash::Hash + std::fmt::Debug) {
+    egui::ScrollArea::horizontal().id_salt(salt).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 16.0;
+            for set in sets {
+                let src = set.artwork_url.clone().map(ImageSrc::Url);
+                if widgets::card(ui, cx, src.as_ref(), &set.title, &set.subtitle, false).clicked() {
+                    cx.act(Action::Navigate(Route::SoundCloudSet(set.key.clone())));
+                }
+            }
+        });
+    });
 }
 
 /// Title + subtitle, Play / Shuffle, then a scrolling row of track cards.
@@ -131,7 +172,7 @@ fn results(ui: &mut Ui, cx: &mut Ctx, st: &SoundCloudState, q: &str) {
     }
     if !found.songs.is_empty() {
         shelves::section_header(ui, cx, tr("Tracks"), None, None, false);
-        widgets::song_list(ui, cx, &found.songs, RowOpts::default());
+        widgets::song_list(ui, cx, &found.songs, RowOpts { radio: true, ..Default::default() });
     }
 }
 
@@ -151,7 +192,8 @@ fn user_cards(ui: &mut Ui, cx: &mut Ctx, users: &[User], salt: impl std::hash::H
     });
 }
 
-/// A track card: click plays `songs` from `idx`; the uploader's name under
+/// A track card: click plays the track, then its SoundCloud station (the
+/// row's Play button plays `songs`); the uploader's name under
 /// it opens their profile; right click → song menu.
 fn track_card(ui: &mut Ui, cx: &mut Ctx, songs: &Arc<Vec<Song>>, idx: usize) {
     let s = &songs[idx];
@@ -170,8 +212,10 @@ fn track_card(ui: &mut Ui, cx: &mut Ctx, songs: &Arc<Vec<Song>>, idx: usize) {
             cx.act(Action::Navigate(Route::Artist(aid)));
         }
     }
+    // like SoundCloud: the track, then its station ("Up next"); the row's
+    // Play / Shuffle buttons play the row itself
     if resp.clicked() {
-        cx.act(Action::PlayList { songs: songs.clone(), start: idx, shuffle: false });
+        cx.act(Action::PlaySong(s.clone()));
     }
     resp.context_menu(|ui| {
         widgets::song_menu(ui, cx, s, None);
@@ -317,6 +361,104 @@ pub fn user_page(ui: &mut Ui, cx: &mut Ctx, st: &SoundCloudState, id: u64) {
     if !page.related.is_empty() {
         shelves::section_header(ui, cx, tr("Fans also like"), None, None, false);
         user_cards(ui, cx, &page.related, ("scl_related", id));
+    }
+    ui.add_space(24.0);
+}
+
+// ---------------------------------------------------------------------------
+// Playlist page
+// ---------------------------------------------------------------------------
+
+pub fn set_page(ui: &mut Ui, cx: &mut Ctx, st: &SoundCloudState, key: &str) {
+    let slot = st.sets.get(key);
+    if !guard(ui, cx, slot) {
+        return;
+    }
+    let Some(Slot::Ready(view)) = slot else { return };
+    let page = &view.page;
+
+    // Header: square cover, kind, title, owner, count, buttons.
+    ui.horizontal(|ui| {
+        let size = 200.0;
+        let (rect, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
+        let tex = page.artwork_url.clone().map(ImageSrc::Url).and_then(|s| cx.images.get(&s, LARGE_PX));
+        widgets::paint_artwork(ui, rect, tex.as_ref(), cx.radius * 1.4);
+        ui.add_space(20.0);
+        ui.vertical(|ui| {
+            ui.add_space(20.0);
+            ui.horizontal(|ui| {
+                let (r, _) = ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
+                icons::paint(ui.painter(), r, Icon::Cloud, TEXT_DIM);
+                ui.label(RichText::new(format!("SoundCloud · {}", tr("Playlist"))).size(13.0).color(TEXT_DIM));
+            });
+            ui.label(RichText::new(&page.title).size(30.0).strong().color(widgets::TEXT));
+            if let Some(user) = &page.user {
+                let r = ui
+                    .add(egui::Label::new(RichText::new(user.display_name()).size(14.5).color(TEXT_DIM)).sense(Sense::click()))
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                if r.clicked() {
+                    cx.act(Action::Navigate(Route::SoundCloudUser(user.id)));
+                }
+            }
+            let mut sub = tracks_count(view.songs.len() as u64);
+            let mins: f64 = view.songs.iter().filter_map(|s| s.duration_secs).sum::<f64>() / 60.0;
+            if mins > 0.0 {
+                sub.push_str(&format!(" · {}", i18n::duration_label(mins.round() as u64)));
+            }
+            ui.label(RichText::new(sub).size(13.0).color(TEXT_DIM));
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                if !view.songs.is_empty() {
+                    if widgets::accent_button(ui, Icon::Play, tr("Play"), cx.accent, true).clicked() {
+                        cx.act(Action::PlayList { songs: view.songs.clone(), start: 0, shuffle: false });
+                    }
+                    if widgets::accent_button(ui, Icon::Shuffle, tr("Shuffle"), cx.accent, false).clicked() {
+                        cx.act(Action::PlayList { songs: view.songs.clone(), start: 0, shuffle: true });
+                    }
+                }
+                if let Some(link) = page.permalink_url.clone() {
+                    menus::more_button(ui, cx, |ui, cx| {
+                        if ui.button(tr("Open on SoundCloud")).clicked() {
+                            ui.ctx().open_url(egui::OpenUrl::new_tab(&link));
+                            ui.close();
+                        }
+                        if ui.button(tr("Copy link")).clicked() {
+                            cx.act(Action::CopyText(link.clone()));
+                            ui.close();
+                        }
+                    });
+                }
+            });
+        });
+    });
+    ui.add_space(14.0);
+
+    // Description (a few lines; "Show more" expands it).
+    if let Some(desc) = page.description.as_deref().map(str::trim).filter(|d| !d.is_empty()) {
+        let long = desc.chars().count() > 280 || desc.lines().count() > 3;
+        let text = if view.expanded || !long {
+            desc.to_owned()
+        } else {
+            let short: String = desc.lines().take(3).collect::<Vec<_>>().join("\n").chars().take(280).collect();
+            format!("{short}…")
+        };
+        egui::Frame::new().fill(Color32::from_white_alpha(8)).corner_radius(CornerRadius::same(12)).inner_margin(14).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new(text).size(13.0).color(TEXT_DIM));
+            if long {
+                let label = if view.expanded { tr("Show less") } else { tr("Show more") };
+                if ui.add(egui::Button::new(RichText::new(label).size(12.5).color(widgets::TEXT)).frame(false)).clicked() {
+                    act(cx, SclAction::ToggleSetDescription(key.to_owned()));
+                }
+            }
+        });
+        ui.add_space(14.0);
+    }
+
+    if view.songs.is_empty() {
+        ui.label(RichText::new(tr("No tracks yet")).color(TEXT_DIM));
+    } else {
+        widgets::song_list(ui, cx, &view.songs, RowOpts { numbered: true, ..Default::default() });
     }
     ui.add_space(24.0);
 }

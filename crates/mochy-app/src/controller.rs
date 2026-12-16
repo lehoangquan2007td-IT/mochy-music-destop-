@@ -37,6 +37,22 @@ const TASTE_REFRESH_EVERY: u32 = 5;
 /// requests) and makes the bot-check worse.
 const MAX_FAIL_STREAK: usize = 3;
 
+/// Source switches tried for one track before it counts as unplayable.
+const MAX_RECOVERY: u8 = 3;
+/// Playing this long after a switch makes later failures switch again.
+const RECOVERY_RESET_SECS: f64 = 30.0;
+/// A backup source is resolved once the track has played this long.
+const BACKUP_AFTER_SECS: f64 = 3.0;
+
+/// Switching the current track to other sources after failures.
+#[derive(Default)]
+struct Recovery {
+    uid: u64,
+    attempts: u8,
+    /// Where the next source starts (the furthest point heard).
+    resume_at: f64,
+}
+
 /// A track ready for `Command::Load`.
 #[derive(Debug, Clone)]
 pub struct Prepared {
@@ -137,6 +153,12 @@ pub struct PlayerController {
     /// `radioByChoice`, cc63155d). Cleared when a list replaces the queue.
     song_radio: bool,
     fail_streak: usize,
+    /// Keeping the current track going on another source after a failure.
+    recovery: Option<Recovery>,
+    /// A second source made ready for the playing track: (uid, source).
+    backup: Option<(u64, Prepared)>,
+    /// The track whose second source was asked for.
+    backup_requested: Option<u64>,
     queue_dirty: Option<Instant>,
     /// Current loudness gain applied (for display / debugging).
     pub applied_gain_db: Option<f32>,
@@ -146,6 +168,10 @@ pub struct PlayerController {
 
 pub fn song_from_queue_item(q: &QueueItem) -> Song {
     let mut s = Song::remote(q.video_id.clone(), q.title.clone());
+    // a YouTube audio song is saved by its `ytl:` id
+    if let Some(vid) = crate::listen::parse_song_id(&q.video_id) {
+        s.video_id = Some(vid.to_string());
+    }
     s.artists = q.artists.clone();
     s.duration_secs = q.duration_secs;
     s.thumbnail_url = q.thumbnail_url.clone();
@@ -154,8 +180,9 @@ pub fn song_from_queue_item(q: &QueueItem) -> Song {
 
 pub fn queue_item_from_song(s: &Song) -> QueueItem {
     QueueItem {
-        // Local songs are stored by their library id and re-hydrated from the DB.
-        video_id: s.video_id.clone().unwrap_or_else(|| s.id.clone()),
+        // Local songs are stored by their library id and re-hydrated from the
+        // DB; YouTube audio songs by their `ytl:` id (it picks their radio).
+        video_id: if crate::listen::is_listen(s) { s.id.clone() } else { s.video_id.clone().unwrap_or_else(|| s.id.clone()) },
         playlist_id: None,
         set_video_id: None,
         title: s.title.clone(),
@@ -207,6 +234,9 @@ impl PlayerController {
             leaving: false,
             taste_records: 0,
             fail_streak: 0,
+            recovery: None,
+            backup: None,
+            backup_requested: None,
             queue_dirty: None,
             applied_gain_db: None,
             tx: Default::default(),
@@ -259,7 +289,7 @@ impl PlayerController {
 
     /// Play a single song and fill the queue with its radio ("watch next").
     pub fn play_with_radio(&mut self, song: Song) {
-        let seed = song.video_id.clone();
+        let seed = radio_seed(&song);
         self.play_songs(vec![song], 0, false);
         if let Some(seed) = seed {
             self.song_radio = true;
@@ -395,7 +425,7 @@ impl PlayerController {
             self.mark_queue_dirty();
             self.start_current(true);
         } else if self.keeps_finding_more()
-            && let Some(seed) = self.queue.current_song().and_then(|s| s.video_id.clone())
+            && let Some(seed) = self.queue.current_song().and_then(radio_seed)
         {
             // End of queue: fetch radio and continue when it arrives.
             self.request_radio(seed, true);
@@ -476,7 +506,7 @@ impl PlayerController {
                 let result = if path.exists() {
                     Ok(Prepared {
                         source: TrackSource::Local { path },
-                        info: TrackInfo { duration_secs: duration, video_id: None, replay_gain_db: gain, replay_peak: peak },
+                        info: TrackInfo { duration_secs: duration, replay_gain_db: gain, replay_peak: peak, ..Default::default() },
                         loudness_db: None,
                         format: None,
                     })
@@ -488,22 +518,11 @@ impl PlayerController {
             return;
         }
 
-        // A SoundCloud song: its downloaded file (fetched now when needed), or its MP3 stream.
+        // A SoundCloud song: its saved file, its stream, or (preview-only tracks) the full song from YouTube.
         if let Some(track_id) = crate::soundcloud::parse_song_id(&song.id) {
-            let duration = song.duration_secs;
+            let quality = self.cfg.quality;
             svc.rt.clone().spawn(async move {
-                let info = TrackInfo { duration_secs: duration, video_id: None, replay_gain_db: None, replay_peak: None };
-                let result = crate::soundcloud::prepare(track_id).await.map(|p| match p {
-                    crate::soundcloud::Playable::File { path, label } => {
-                        Prepared { source: TrackSource::Local { path }, info, loudness_db: None, format: Some(label) }
-                    }
-                    crate::soundcloud::Playable::Stream { url, label } => Prepared {
-                        source: TrackSource::Remote { url, headers: vec![("User-Agent".into(), scl_stream::BROWSER_USER_AGENT.into())] },
-                        info,
-                        loudness_db: None,
-                        format: Some(label),
-                    },
-                });
+                let result = scl_source(&svc, track_id, &song, quality, 0, None).await;
                 svc.bus.send(AppMsg::Prepared { generation, uid, result });
             });
             return;
@@ -519,7 +538,7 @@ impl PlayerController {
                         url: st.url,
                         headers: if st.headers.is_empty() { vec![("User-Agent".into(), "Mochy".into())] } else { st.headers },
                     },
-                    info: TrackInfo { duration_secs: duration, video_id: None, replay_gain_db: None, replay_peak: None },
+                    info: TrackInfo { duration_secs: duration, ..Default::default() },
                     loudness_db: None,
                     format: Some(st.quality_label),
                 });
@@ -584,6 +603,17 @@ impl PlayerController {
                     self.send(Command::SetReplayGain { gain_db, peak, preamp_db: preamp });
                 }
                 let mut info = p.info;
+                if let Some(r) = self.recovery.as_ref().filter(|r| r.uid == uid && r.resume_at > 1.0) {
+                    info.start_secs = r.resume_at;
+                    self.pos = r.resume_at;
+                    self.last_pos = r.resume_at;
+                } else if let Some(at) = self.current().and_then(|s| crate::listen::store::resume_at(&s.id)) {
+                    // a long YouTube audio video starts where it was left
+                    tracing::info!(at, "resuming where the listener stopped");
+                    info.start_secs = at;
+                    self.pos = at;
+                    self.last_pos = at;
+                }
                 if !self.cfg.replay_gain {
                     info.replay_gain_db = None;
                     info.replay_peak = None;
@@ -601,12 +631,17 @@ impl PlayerController {
             }
             Err(e) => {
                 tracing::warn!("track failed to resolve: {e}");
-                self.on_track_failed(e);
+                // Asking YouTube again right away only deepens a bot check:
+                // switching is for sources that broke while playing. A
+                // SoundCloud song may try its saved file / a fresh download.
+                let scl = self.current().is_some_and(|s| crate::soundcloud::parse_song_id(&s.id).is_some());
+                self.on_track_failed(e, scl);
             }
         }
     }
 
-    fn on_track_failed(&mut self, err: String) {
+    /// `can_switch`: another source may be tried first ([`Self::recover`]).
+    fn on_track_failed(&mut self, err: String, can_switch: bool) {
         // a song module's stream that won't play: the same song again, from the next module or YouTube
         if let Some(vid) = self.current().and_then(|s| s.video_id.clone())
             && !self.current().is_some_and(Song::is_local)
@@ -617,6 +652,10 @@ impl PlayerController {
             self.prefetch_requested.remove(&vid);
             let autoplay = self.want_play;
             self.start_current(autoplay);
+            return;
+        }
+        // another source for the same song, from where it stopped
+        if can_switch && self.recover(&err) {
             return;
         }
         self.loaded_uid = None;
@@ -633,6 +672,115 @@ impl PlayerController {
                 self.start_current(true);
             }
         }
+    }
+
+    // ---------------------------------------------------------------------
+    // Recovery: a second source when the first one fails
+    // ---------------------------------------------------------------------
+
+    /// Keep the current song going after its source failed: switch to the
+    /// backup made ready while it played (instant), else resolve another
+    /// source, and start it where the failed one stopped. `false` once
+    /// [`MAX_RECOVERY`] switches have failed (or the song has no other source).
+    fn recover(&mut self, err: &str) -> bool {
+        let Some(entry) = self.queue.current().cloned() else { return false };
+        let song = &entry.song;
+        let scl = crate::soundcloud::parse_song_id(&song.id).is_some();
+        if !scl && song.video_id.is_none() {
+            return false; // a local file has nothing else to play from
+        }
+        if self.recovery.as_ref().is_none_or(|r| r.uid != entry.uid) {
+            self.recovery = Some(Recovery { uid: entry.uid, ..Default::default() });
+        }
+        let Some(r) = self.recovery.as_mut() else { return false };
+        if r.attempts >= MAX_RECOVERY {
+            return false;
+        }
+        r.attempts += 1;
+        // the furthest point heard (a source failing on load reports 0)
+        if self.loaded_uid == Some(entry.uid) && self.pos > r.resume_at {
+            r.resume_at = self.pos;
+        }
+        let (attempt, resume_at) = (r.attempts, r.resume_at);
+        tracing::warn!(title = %song.title, attempt, resume_at, "source failed ({err}); switching to another one");
+        self.generation += 1;
+        let generation = self.generation;
+        self.loaded_uid = None;
+        self.awaiting_engine = false;
+        self.state = PlayState::Loading;
+        if let Some(v) = &song.video_id {
+            self.prefetch.remove(v);
+            self.prefetch_requested.remove(v);
+        }
+        if let Some((uid, p)) = self.backup.take()
+            && uid == entry.uid
+        {
+            tracing::info!(title = %song.title, "playing the backup stream");
+            self.on_prepared(generation, uid, Ok(p));
+            return true;
+        }
+        let current_format = self.format.clone();
+        self.request_alternate(entry.song.clone(), attempt, current_format, generation, entry.uid, false);
+        true
+    }
+
+    /// Resolve a second source for the playing track ahead of time, so a
+    /// failure can switch at once. YouTube songs get a stream in the other
+    /// codec; SoundCloud songs need none (their saved file is the backup).
+    fn maybe_request_backup(&mut self) {
+        let Some(uid) = self.loaded_uid else { return };
+        if self.backup_requested == Some(uid) {
+            return;
+        }
+        self.backup_requested = Some(uid);
+        self.backup = None;
+        let Some(entry) = self.queue.current().filter(|e| e.uid == uid) else { return };
+        let song = entry.song.clone();
+        let streamed = song.video_id.is_some() && song.local_path.is_none() && crate::downloads::offline_file(&song).is_none();
+        if !streamed {
+            return;
+        }
+        let format = self.format.clone();
+        self.request_alternate(song, 1, format, 0, uid, true);
+    }
+
+    pub fn on_backup(&mut self, uid: u64, result: Result<Prepared, String>) {
+        match result {
+            Ok(p) if self.loaded_uid == Some(uid) || self.queue.current().is_some_and(|e| e.uid == uid) => {
+                tracing::debug!(format = ?p.format, "backup stream ready");
+                self.backup = Some((uid, p));
+            }
+            Ok(_) => {}
+            Err(e) => tracing::debug!("backup stream unavailable: {e}"),
+        }
+    }
+
+    /// Another source for `song` (attempt 1, 2, …): YouTube songs a fresh
+    /// stream (the other codec first, then the same one); SoundCloud songs
+    /// their saved file, then a fresh whole download. The answer comes as
+    /// `AppMsg::Prepared` (or `AppMsg::Backup` when `backup`).
+    fn request_alternate(&self, song: Song, attempt: u8, current_format: Option<String>, generation: u64, uid: u64, backup: bool) {
+        let Some(svc) = self.svc.clone() else { return };
+        let bus = svc.bus.clone();
+        let send = move |result: Result<Prepared, String>| {
+            if backup { AppMsg::Backup { uid, result } } else { AppMsg::Prepared { generation, uid, result } }
+        };
+        if let Some(track_id) = crate::soundcloud::parse_song_id(&song.id) {
+            let quality = self.cfg.quality;
+            svc.rt.clone().spawn(async move {
+                let result = scl_source(&svc, track_id, &song, quality, attempt, current_format).await;
+                bus.send(send(result));
+            });
+            return;
+        }
+        let Some(video_id) = song.video_id.clone() else { return };
+        let pref = alternate_codec(current_format.as_deref(), attempt);
+        let quality = self.cfg.quality;
+        svc.ytm_call(
+            "resolve_stream",
+            move |c| async move { c.resolve_stream_with(&video_id, quality, pref).await },
+            move |r| send(r.map(|st| prepared_from_stream(st, &song))),
+        );
     }
 
     // ---------------------------------------------------------------------
@@ -667,7 +815,7 @@ impl PlayerController {
             Event::Error(e) => {
                 tracing::warn!("engine error: {e}");
                 if self.loaded_uid.is_some() {
-                    self.on_track_failed(e);
+                    self.on_track_failed(e, true);
                 } else {
                     self.state = PlayState::Error(e);
                 }
@@ -687,6 +835,17 @@ impl PlayerController {
                 }
                 if pos_secs > 1.0 {
                     self.fail_streak = 0;
+                }
+                // playing fine again for a while: later failures may switch again
+                if let Some(r) = &mut self.recovery
+                    && Some(r.uid) == self.loaded_uid
+                    && pos_secs > r.resume_at + RECOVERY_RESET_SECS
+                {
+                    r.attempts = 0;
+                    r.resume_at = 0.0;
+                }
+                if pos_secs > BACKUP_AFTER_SECS {
+                    self.maybe_request_backup();
                 }
                 if pos_secs > PREFETCH_AFTER_SECS {
                     self.maybe_prefetch();
@@ -739,7 +898,7 @@ impl PlayerController {
                 self.loaded_uid = None;
                 self.pos = 0.0;
                 if self.keeps_finding_more()
-                    && let Some(seed) = self.queue.current_song().and_then(|s| s.video_id.clone())
+                    && let Some(seed) = self.queue.current_song().and_then(radio_seed)
                 {
                     self.request_radio(seed, true);
                 }
@@ -798,7 +957,7 @@ impl PlayerController {
             if self.prefetch_requested.insert(next.song.id.clone())
                 && let Some(svc) = &self.svc
             {
-                crate::soundcloud::prefetch(&svc.rt, track_id);
+                crate::soundcloud::prefetch(svc, track_id, next.song.duration_secs);
             }
             return;
         }
@@ -839,7 +998,7 @@ impl PlayerController {
         if !self.queue.is_last() || self.queue.repeat == RepeatMode::One || !self.keeps_finding_more() {
             return;
         }
-        if let Some(seed) = self.queue.current_song().and_then(|s| s.video_id.clone()) {
+        if let Some(seed) = self.queue.current_song().and_then(radio_seed) {
             self.request_radio(seed, false);
         }
     }
@@ -865,6 +1024,25 @@ impl PlayerController {
         }
         let Some(svc) = self.svc.clone() else { return };
         self.radio_inflight = true;
+        // A YouTube audio song continues with youtube.com's "up next".
+        if let Some(vid) = crate::listen::parse_song_id(&seed) {
+            let vid = vid.to_string();
+            svc.ytm_call(
+                "listen_radio",
+                move |c| async move { c.web_related(&vid).await },
+                move |r| AppMsg::Radio { seed, result: r.map(crate::listen::radio), play_after },
+            );
+            return;
+        }
+        // A SoundCloud song continues with its SoundCloud station.
+        if let Some(track_id) = crate::soundcloud::parse_song_id(&seed) {
+            let bus = svc.bus.clone();
+            svc.rt.spawn(async move {
+                let result = crate::soundcloud::station(track_id).await;
+                bus.send(AppMsg::Radio { seed, result, play_after });
+            });
+            return;
+        }
         let s = seed.clone();
         svc.ytm_call(
             "get_queue",
@@ -903,13 +1081,20 @@ impl PlayerController {
         let mut seen: HashSet<String> = self.queue.songs().map(|s| title_key(&s.title)).collect();
         let fresh: Vec<Song> = songs
             .into_iter()
-            .filter(|s| s.video_id.as_deref() != Some(seed.as_str()) && !self.queue.contains_id(&s.id))
+            .filter(|s| s.video_id.as_deref() != Some(seed.as_str()) && s.id != seed && !self.queue.contains_id(&s.id))
             .filter(|s| {
                 let k = title_key(&s.title);
                 k.is_empty() || seen.insert(k)
             })
             .collect();
-        let fresh = self.taste_order(fresh);
+        // a SoundCloud station keeps SoundCloud's order ("Up next"); the
+        // taste profile would pull familiar songs up front
+        // (YouTube audio: youtube.com's order, the music taste doesn't apply)
+        let fresh = if crate::soundcloud::parse_song_id(&seed).is_some() || crate::listen::parse_song_id(&seed).is_some() {
+            fresh
+        } else {
+            self.taste_order(fresh)
+        };
         tracing::info!(count = fresh.len(), "radio appended");
         if fresh.is_empty() {
             return;
@@ -1020,11 +1205,81 @@ fn prepared_from_stream(st: StreamResult, song: &Song) -> Prepared {
             video_id: song.video_id.clone(),
             replay_gain_db: None,
             replay_peak: None,
+            start_secs: 0.0,
         },
         loudness_db: st.loudness_db,
         format,
         source: TrackSource::Remote { url: st.url, headers: st.headers },
     }
+}
+
+/// The source of a SoundCloud song. `attempt` 0 is the normal one (saved
+/// file / stream); 1 and 2 replace a source that failed
+/// ([`crate::soundcloud::prepare_fallback`]). A track SoundCloud only
+/// previews plays whole from YouTube when the same recording is there (the
+/// other codec on later attempts), else its preview, with the preview's length.
+async fn scl_source(svc: &Services, track_id: u64, song: &Song, quality: AudioQuality, attempt: u8, current_format: Option<String>) -> Result<Prepared, String> {
+    use crate::soundcloud::{self, Playable};
+    let info = TrackInfo { duration_secs: song.duration_secs, ..Default::default() };
+    let first = match (attempt, soundcloud::known_preview(track_id)) {
+        (0, _) => soundcloud::prepare(track_id, song.duration_secs).await?,
+        (_, Some(p)) => Playable::Preview(p),
+        _ => soundcloud::prepare_fallback(track_id, song.duration_secs, attempt >= 2).await?,
+    };
+    let Playable::Preview(p) = first else { return scl_prepared(first, info) };
+    if let Some(twin) = soundcloud::youtube_twin(svc, &p).await
+        && let Some(vid) = twin.video_id.clone()
+    {
+        let pref = if attempt == 0 { mochy_innertube::CodecPreference::PreferAac } else { alternate_codec(current_format.as_deref(), attempt) };
+        let resolved = match svc.ytm().await {
+            Ok(c) => c.resolve_stream_with(&vid, quality, pref).await.map_err(|e| e.to_string()),
+            Err(e) => Err(format!("offline: {e}")),
+        };
+        match resolved {
+            Ok(st) => {
+                let mut prepared = prepared_from_stream(st, &twin);
+                prepared.format = prepared.format.map(|f| format!("{f} · YouTube"));
+                return Ok(prepared);
+            }
+            Err(e) => tracing::warn!(title = %song.title, "YouTube stream for a SoundCloud preview failed: {e}"),
+        }
+    }
+    // only the preview is left: say so, and show its real length
+    let play = soundcloud::prepare_preview(track_id).await?;
+    if attempt == 0 {
+        svc.bus.toast(crate::ui::i18n::tr("SoundCloud only offers a 30-second preview of this song."));
+    }
+    scl_prepared(play, TrackInfo { duration_secs: p.preview_secs.or(Some(30.0)), ..Default::default() })
+}
+
+/// A SoundCloud [`Playable`](crate::soundcloud::Playable) as the engine's source.
+fn scl_prepared(p: crate::soundcloud::Playable, info: TrackInfo) -> Result<Prepared, String> {
+    match p {
+        crate::soundcloud::Playable::File { path, label } => Ok(Prepared { source: TrackSource::Local { path }, info, loudness_db: None, format: Some(label) }),
+        crate::soundcloud::Playable::Stream { url, label } => Ok(Prepared {
+            source: TrackSource::Remote { url, headers: vec![("User-Agent".into(), scl_stream::BROWSER_USER_AGENT.into())] },
+            info,
+            loudness_db: None,
+            format: Some(label),
+        }),
+        crate::soundcloud::Playable::Preview(_) => Err("SoundCloud only has a preview of this track".into()),
+    }
+}
+
+/// Codec of a YouTube stream replacing one that failed: the other codec
+/// first (a different file, demuxer and often CDN path), then the same one.
+fn alternate_codec(current_format: Option<&str>, attempt: u8) -> mochy_innertube::CodecPreference {
+    let opus_now = current_format.is_some_and(|f| f.to_ascii_uppercase().contains("OPUS"));
+    if opus_now != (attempt >= 2) { mochy_innertube::CodecPreference::PreferAac } else { mochy_innertube::CodecPreference::PreferOpus }
+}
+
+/// What a song's radio grows from: its video id, or a SoundCloud song's id
+/// (its SoundCloud station).
+fn radio_seed(song: &Song) -> Option<String> {
+    if crate::listen::is_listen(song) {
+        return Some(song.id.clone()); // youtube.com's "up next"
+    }
+    song.video_id.clone().or_else(|| crate::soundcloud::parse_song_id(&song.id).map(|_| song.id.clone()))
 }
 
 /// Leaving after `listened` seconds is a skip: less than 30 s, and less
@@ -1147,10 +1402,95 @@ mod tests {
         assert_eq!(c.queue.current_index(), Some(0));
         assert_eq!(c.state, PlayState::Loading);
         assert!(c.want_play);
-        // that one (YouTube) breaking too skips as usual
+        // that one (YouTube) breaking too switches YouTube streams, then skips
+        for _ in 0..MAX_RECOVERY {
+            load_and_play(&mut c);
+            c.on_engine(Event::Error("decode error".into()));
+            assert_eq!(c.queue.current_index(), Some(0), "another stream of the same song");
+        }
         load_and_play(&mut c);
         c.on_engine(Event::Error("decode error".into()));
         assert_eq!(c.queue.current_index(), Some(1));
+    }
+
+    fn prepared(format: &str) -> Prepared {
+        Prepared { source: TrackSource::Local { path: "x.mp3".into() }, info: TrackInfo::default(), loudness_db: None, format: Some(format.into()) }
+    }
+
+    #[test]
+    fn a_stream_breaking_mid_song_switches_to_the_backup_where_it_stopped() {
+        let mut c = ctl();
+        c.play_songs(songs(3), 0, false);
+        load_and_play(&mut c);
+        let uid = c.queue.current().unwrap().uid;
+        c.on_engine(Event::Progress { pos_secs: 2.0, duration_secs: Some(200.0) });
+        c.on_engine(Event::Progress { pos_secs: 3.2, duration_secs: Some(200.0) });
+        assert_eq!(c.backup_requested, Some(uid), "a second stream is asked for while it plays");
+        c.on_backup(uid, Ok(prepared("OPUS backup")));
+        c.on_engine(Event::Progress { pos_secs: 3.9, duration_secs: Some(200.0) });
+        c.on_engine(Event::Error("decode failed".into()));
+        // same song, at once, from the backup, at the same point
+        assert_eq!(c.queue.current_index(), Some(0));
+        assert_eq!(c.loaded_uid, Some(uid), "loaded without waiting for a resolve");
+        assert_eq!(c.format.as_deref(), Some("OPUS backup"));
+        assert!((c.pos - 3.9).abs() < 1e-9, "resumes where it stopped: {}", c.pos);
+        assert!(!matches!(c.state, PlayState::Error(_)));
+    }
+
+    #[test]
+    fn a_failed_switch_tries_again_then_gives_up() {
+        let mut c = ctl();
+        c.play_songs(songs(3), 0, false);
+        load_and_play(&mut c);
+        c.on_engine(Event::Progress { pos_secs: 50.0, duration_secs: Some(200.0) });
+        c.on_engine(Event::Error("decode failed".into()));
+        assert_eq!(c.state, PlayState::Loading, "resolving another stream");
+        assert_eq!(c.queue.current_index(), Some(0));
+        // the other streams fail to come: after MAX_RECOVERY switches the song is skipped
+        let uid = c.queue.current().unwrap().uid;
+        for _ in 1..MAX_RECOVERY {
+            c.on_track_failed("still broken".into(), true);
+            assert_eq!(c.queue.current_index(), Some(0));
+        }
+        assert_eq!(c.recovery.as_ref().map(|r| (r.uid, r.resume_at)), Some((uid, 50.0)));
+        c.on_track_failed("still broken".into(), true);
+        assert_eq!(c.queue.current_index(), Some(1));
+    }
+
+    #[test]
+    fn local_files_and_youtube_resolve_errors_do_not_switch() {
+        let mut c = ctl();
+        let mut local = Song::remote("l", "Local");
+        local.video_id = None;
+        local.id = "LOCAL1".into();
+        c.play_songs(vec![local, Song::remote("v1", "B"), Song::remote("v2", "C")], 0, false);
+        load_and_play(&mut c);
+        c.on_engine(Event::Error("decode failed".into()));
+        assert_eq!(c.queue.current_index(), Some(1), "a local file has no other source");
+        let (generation, uid) = (c.generation, c.queue.current().unwrap().uid);
+        c.on_prepared(generation, uid, Err("bot check".into()));
+        assert_eq!(c.queue.current_index(), Some(2), "YouTube isn't asked again at once");
+    }
+
+    #[test]
+    fn a_soundcloud_song_plays_on_with_its_station_in_soundcloud_order() {
+        let mut c = PlayerController::new(None, None, CtlCfg { taste_rerank: true, ..Default::default() });
+        let scl = |id: u64| Song { id: format!("scl:{id}"), title: format!("Track {id}"), ..Default::default() };
+        c.play_with_radio(scl(1));
+        assert!(c.radio_seeds.contains("scl:1"), "the station of the song is asked for");
+        assert!(c.keeps_finding_more());
+        c.on_radio("scl:1".into(), Ok(vec![scl(1), scl(7), scl(3), scl(9)]), false);
+        let ids: Vec<&str> = c.queue.songs().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, ["scl:1", "scl:7", "scl:3", "scl:9"], "the seed isn't repeated; SoundCloud's order kept");
+    }
+
+    #[test]
+    fn alternate_codecs() {
+        use mochy_innertube::CodecPreference::*;
+        assert!(matches!(alternate_codec(Some("AAC 44.1 kHz"), 1), PreferOpus));
+        assert!(matches!(alternate_codec(Some("OPUS 48.0 kHz"), 1), PreferAac));
+        assert!(matches!(alternate_codec(Some("AAC 44.1 kHz"), 2), PreferAac));
+        assert!(matches!(alternate_codec(None, 1), PreferOpus));
     }
 
     #[test]
@@ -1223,6 +1563,22 @@ mod tests {
         }));
         c.on_engine(Event::Playing);
         c.on_engine(Event::Finished);
+    }
+
+    #[test]
+    fn radio_seeds() {
+        let yt = Song { id: "abc".into(), video_id: Some("abc".into()), ..Default::default() };
+        let scl = Song { id: "scl:42".into(), ..Default::default() };
+        let local = Song { id: "LA123".into(), ..Default::default() };
+        assert_eq!(radio_seed(&yt).as_deref(), Some("abc"));
+        assert_eq!(radio_seed(&scl).as_deref(), Some("scl:42"), "SoundCloud songs grow their station");
+        let ytl = Song { id: "ytl:abc".into(), video_id: Some("abc".into()), ..Default::default() };
+        assert_eq!(radio_seed(&ytl).as_deref(), Some("ytl:abc"), "YouTube audio grows youtube.com's up next");
+        let q = queue_item_from_song(&ytl);
+        assert_eq!(q.video_id, "ytl:abc");
+        let back = song_from_queue_item(&q);
+        assert_eq!((back.id.as_str(), back.video_id.as_deref()), ("ytl:abc", Some("abc")));
+        assert_eq!(radio_seed(&local), None);
     }
 
     #[test]

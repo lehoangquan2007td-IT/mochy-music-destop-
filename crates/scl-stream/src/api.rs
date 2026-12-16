@@ -346,6 +346,11 @@ impl SoundCloudClient {
         }
     }
 
+    /// Any API v2 endpoint as raw JSON (`client_id` added, retries as usual).
+    pub async fn get_value(&self, endpoint: &str, params: &[(&str, String)]) -> Result<serde_json::Value> {
+        self.get_json(endpoint, params).await
+    }
+
     pub async fn search_tracks(&self, query: &str, limit: u32) -> Result<Vec<Track>> {
         let page: Collection<Track> = self
             .get_json(

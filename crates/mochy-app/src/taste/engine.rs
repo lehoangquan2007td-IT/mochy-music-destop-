@@ -111,7 +111,8 @@ pub fn compute(db: &Db, excluded_playlists: &HashSet<String>, now: i64) -> Stora
     let input = Input {
         plays: db.taste_plays_since(from)?,
         skips: db.skips_since(from)?,
-        songs: db.taste_songs(from)?,
+        // YouTube audio (stories, talks) isn't music taste
+        songs: db.taste_songs(from)?.into_iter().filter(|s| !crate::listen::is_listen(s)).collect(),
         playlist_songs: db.local_playlist_song_ids()?,
         artist_thumbs: db.artist_thumbnails()?,
         utc_offset_secs: db.local_utc_offset_secs().unwrap_or(0),

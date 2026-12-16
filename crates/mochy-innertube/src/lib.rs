@@ -37,6 +37,7 @@ pub mod js;
 pub mod parse;
 mod stream;
 pub mod youtube_home;
+pub mod youtube_web;
 
 pub use auth::YtAuth;
 

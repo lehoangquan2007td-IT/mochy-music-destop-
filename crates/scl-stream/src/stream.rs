@@ -217,6 +217,8 @@ mod tests {
                 protocol: protocol.to_string(),
                 mime_type: mime_type.to_string(),
             },
+            snipped: false,
+            duration: None,
         }
     }
 

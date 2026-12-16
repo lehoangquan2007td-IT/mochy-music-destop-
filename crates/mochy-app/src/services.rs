@@ -25,6 +25,8 @@ pub enum AppMsg {
     Related { video_id: String, result: Result<Vec<Song>, String> },
     /// A track is ready to hand to the engine (or failed to resolve).
     Prepared { generation: u64, uid: u64, result: Result<crate::controller::Prepared, String> },
+    /// A second source made ready for the playing track (switched to when its stream fails).
+    Backup { uid: u64, result: Result<crate::controller::Prepared, String> },
     /// Next-track URL prefetch.
     Prefetched { video_id: String, stream: StreamResult },
     /// Radio / autoplay results to append.
@@ -49,6 +51,8 @@ pub enum AppMsg {
     Podcast(crate::podcast::PodcastMsg),
     // ---- SoundCloud ----
     SoundCloud(crate::soundcloud::SclMsg),
+    // ---- YouTube audio ----
+    Listen(crate::listen::ListenMsg),
 }
 
 pub enum LibraryMsg {

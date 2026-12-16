@@ -360,9 +360,10 @@ impl Engine {
         let (tx, rx) = std::sync::mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let shared = Arc::new(TrackShared::default());
+        let start_at = if info.start_secs.is_finite() { info.start_secs.max(0.0) } else { 0.0 };
         let start = DecoderStart {
             source,
-            start_secs: 0.0,
+            start_secs: start_at,
             rate: self.rate(),
             surround: self.spatial.surround,
             producer,
@@ -375,6 +376,7 @@ impl Engine {
         };
         let join = match std::thread::Builder::new().name("mochy-audio-decode".into()).spawn(move || {
             crate::priority::raise_current_thread();
+            crate::dsp::no_denormals();
             run_decoder(start)
         }) {
             Ok(j) => j,
@@ -391,10 +393,10 @@ impl Engine {
             pending_seek: None,
             drained_at: None,
             rg_from_file_checked: false,
-            last_pos: 0.0,
+            last_pos: start_at,
         });
         self.emit(if autoplay { Event::Playing } else { Event::Paused });
-        self.emit(Event::Progress { pos_secs: 0.0, duration_secs: info.duration_secs });
+        self.emit(Event::Progress { pos_secs: start_at, duration_secs: info.duration_secs });
         self.last_progress = Instant::now();
     }
 

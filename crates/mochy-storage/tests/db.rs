@@ -349,6 +349,9 @@ fn most_played_by_id_prefix() {
     let mut saved: Vec<String> = db.songs_with_id_prefix("scl:").unwrap().into_iter().map(|s| s.id).collect();
     saved.sort();
     assert_eq!(saved, ["scl:1", "scl:2", "scl:3", "scl:4"]);
+    let recent: Vec<String> = db.recent_with_prefix("scl:", 10).unwrap().into_iter().map(|s| s.id).collect();
+    assert_eq!(recent, ["scl:3", "scl:1", "scl:2"], "latest first, only scl: songs that were played");
+    assert_eq!(db.recent_with_prefix("scl:", 2).unwrap().len(), 2);
 }
 
 // --- playlists ----------------------------------------------------------------------

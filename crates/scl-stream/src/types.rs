@@ -41,6 +41,25 @@ pub struct Track {
     /// Required by some protected tracks when resolving a transcoding.
     #[serde(default)]
     pub track_authorization: Option<String>,
+    /// `"ALLOW"`, `"MONETIZE"`, `"SNIP"` (30-second preview only), `"BLOCK"`.
+    #[serde(default)]
+    pub policy: Option<String>,
+    /// Release details of label-distributed tracks.
+    #[serde(default)]
+    pub publisher_metadata: Option<PublisherMetadata>,
+}
+
+/// What a label / distributor says a track is.
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+pub struct PublisherMetadata {
+    #[serde(default)]
+    pub artist: Option<String>,
+    #[serde(default)]
+    pub release_title: Option<String>,
+    #[serde(default)]
+    pub album_title: Option<String>,
+    #[serde(default)]
+    pub isrc: Option<String>,
 }
 
 impl Track {
@@ -82,6 +101,27 @@ impl Track {
             .as_ref()
             .map(|media| !media.transcodings.is_empty())
             .unwrap_or(false)
+    }
+
+    /// Only a preview (usually 30 seconds) can be streamed: the track's
+    /// policy is `SNIP`, or every representation is cut short.
+    pub fn is_preview(&self) -> bool {
+        if self.policy.as_deref() == Some("SNIP") {
+            return true;
+        }
+        self.media
+            .as_ref()
+            .is_some_and(|m| !m.transcodings.is_empty() && m.transcodings.iter().all(|t| t.snipped))
+    }
+
+    /// Length of what can actually be streamed, in milliseconds (the
+    /// preview's for [`Self::is_preview`] tracks).
+    pub fn playable_ms(&self) -> Option<u64> {
+        if self.is_preview() {
+            let cut = self.media.as_ref().and_then(|m| m.transcodings.iter().filter_map(|t| t.duration).min());
+            return cut.or(self.duration);
+        }
+        self.duration_ms()
     }
 }
 
@@ -168,6 +208,12 @@ pub struct Transcoding {
     #[serde(default)]
     pub quality: Option<String>,
     pub format: TranscodingFormat,
+    /// Cut to a preview (tracks whose policy is `SNIP`).
+    #[serde(default)]
+    pub snipped: bool,
+    /// Length of this representation in milliseconds.
+    #[serde(default)]
+    pub duration: Option<u64>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -270,6 +316,8 @@ pub struct TrackSummary {
     pub streamable: bool,
     /// The uploader's user id (their profile: `get_user`, `get_user_tracks`).
     pub user_id: Option<u64>,
+    /// Only a preview can be streamed ([`Track::is_preview`]).
+    pub preview: bool,
 }
 
 impl From<&Track> for TrackSummary {
@@ -284,6 +332,7 @@ impl From<&Track> for TrackSummary {
             permalink_url: track.permalink_url.clone(),
             streamable: track.is_streamable(),
             user_id: track.user.as_ref().map(|user| user.id),
+            preview: track.is_preview(),
         }
     }
 }

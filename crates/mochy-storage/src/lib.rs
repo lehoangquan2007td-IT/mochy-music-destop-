@@ -755,6 +755,23 @@ impl Db {
         )
     }
 
+    /// Latest played songs whose id starts with `prefix` (e.g. `scl:`),
+    /// newest first.
+    pub fn recent_with_prefix(&self, prefix: &str, limit: usize) -> StorageResult<Vec<Song>> {
+        let conn = self.conn();
+        let pattern = format!("{}%", prefix.replace('!', "!!").replace('%', "!%").replace('_', "!_"));
+        query_songs(
+            &conn,
+            &format!(
+                "SELECT {SONG_COLUMNS} FROM song s
+                 JOIN (SELECT songId, MAX(timestamp) AS latest, MAX(id) AS last_id FROM event GROUP BY songId) e ON s.id = e.songId
+                 WHERE s.id LIKE ?1 ESCAPE '!'
+                 ORDER BY e.latest DESC, e.last_id DESC LIMIT ?2"
+            ),
+            params![pattern, limit as i64],
+        )
+    }
+
     /// Every saved song whose id starts with `prefix` (e.g. `scl:`).
     pub fn songs_with_id_prefix(&self, prefix: &str) -> StorageResult<Vec<Song>> {
         let conn = self.conn();

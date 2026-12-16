@@ -65,6 +65,8 @@ pub enum Action {
     Podcast(crate::podcast::PodcastAction),
     // ---- SoundCloud ----
     SoundCloud(crate::soundcloud::SclAction),
+    // ---- YouTube audio ----
+    Listen(crate::listen::ListenAction),
 }
 
 /// Remote/async data slot.

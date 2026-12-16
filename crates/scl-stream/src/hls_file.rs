@@ -23,7 +23,6 @@ use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::Router;
-use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio::sync::{OnceCell, Semaphore};
 use url::Url;
 
@@ -38,6 +37,11 @@ const PROBE_RANGE: &str = "bytes=0-1023";
 const MAX_RESPONSE: u64 = 8 * 1024 * 1024;
 /// Streams kept downloading at once (the playing one and the next).
 const MAX_LIVE: usize = 3;
+/// Streams (downloading or saved) kept open; the least recently read go first.
+const MAX_OPEN: usize = 12;
+/// Passes over the segments a download makes before giving up on the ones
+/// that keep failing (a pause between passes rides out a network hiccup).
+const DOWNLOAD_PASSES: u32 = 4;
 
 struct Segment {
     url: Url,
@@ -100,50 +104,157 @@ impl Live {
         Ok(out)
     }
 
-    /// Every segment, in order, a few at a time; then the whole file.
+    /// Every segment, in order, a few at a time; then the whole file. A
+    /// segment that fails doesn't stop the others: what is missing is asked
+    /// for again in later passes, so a short network drop only delays the save.
     async fn download_all(self: Arc<Self>, save_to: &Path) -> Result<()> {
         let sem = Arc::new(Semaphore::new(CONCURRENCY));
-        let mut set = tokio::task::JoinSet::new();
-        for i in 0..self.segments.len() {
-            let permit = sem.clone().acquire_owned().await.map_err(|_| Error::MissingStreamUrl)?;
-            if self.cancel.load(Ordering::Relaxed) {
-                return Err(Error::Resolve("cancelled".into()));
+        let mut last_err = None;
+        for pass in 0..DOWNLOAD_PASSES {
+            if pass > 0 {
+                tokio::time::sleep(Duration::from_secs(2 * u64::from(pass))).await;
             }
-            let me = self.clone();
-            set.spawn(async move {
-                let _permit = permit;
-                me.segment(i).await.map(|_| ())
-            });
+            let mut set = tokio::task::JoinSet::new();
+            for i in 0..self.segments.len() {
+                if self.segments[i].data.get().is_some() {
+                    continue;
+                }
+                let permit = sem.clone().acquire_owned().await.map_err(|_| Error::MissingStreamUrl)?;
+                if self.cancel.load(Ordering::Relaxed) {
+                    return Err(Error::Resolve("cancelled".into()));
+                }
+                let me = self.clone();
+                set.spawn(async move {
+                    let _permit = permit;
+                    me.segment(i).await.map(|_| ())
+                });
+            }
+            let mut gone = false;
+            while let Some(r) = set.join_next().await {
+                match r {
+                    Ok(Ok(())) => {}
+                    Ok(Err(e)) => {
+                        // the signed URLs ran out: asking again can't help
+                        gone |= matches!(e, Error::Api { status: 401 | 403 | 404 | 410, .. });
+                        last_err = Some(e);
+                    }
+                    Err(e) => last_err = Some(Error::Resolve(format!("segment task: {e}"))),
+                }
+            }
+            if self.segments.iter().all(|s| s.data.get().is_some()) {
+                last_err = None;
+                break;
+            }
+            if gone {
+                break;
+            }
         }
-        while let Some(r) = set.join_next().await {
-            r.map_err(|e| Error::Resolve(format!("segment task: {e}")))??;
-        }
-        let mut file = Vec::with_capacity(self.total as usize);
-        file.extend_from_slice(&self.head);
-        for s in &self.segments {
-            file.extend_from_slice(s.data.get().ok_or(Error::MissingStreamUrl)?);
+        if let Some(e) = last_err {
+            return Err(e);
         }
         let part = save_to.with_extension("part");
         if let Some(dir) = save_to.parent() {
             tokio::fs::create_dir_all(dir).await?;
         }
-        tokio::fs::write(&part, &file).await?;
+        let written = async {
+            use tokio::io::AsyncWriteExt;
+            let mut f = tokio::fs::File::create(&part).await?;
+            f.write_all(&self.head).await?;
+            for s in &self.segments {
+                f.write_all(s.data.get().ok_or(Error::MissingStreamUrl)?).await?;
+            }
+            f.flush().await?;
+            Ok::<(), Error>(())
+        }
+        .await;
+        if let Err(e) = written {
+            let _ = tokio::fs::remove_file(&part).await;
+            return Err(e);
+        }
         tokio::fs::rename(&part, save_to).await?;
         Ok(())
+    }
+}
+
+/// A saved stream, held open so it keeps playing even when the file is
+/// deleted (cache clean-up) meanwhile.
+struct Saved {
+    file: std::fs::File,
+    len: u64,
+}
+
+impl Saved {
+    fn open(path: &Path) -> std::io::Result<Saved> {
+        let file = std::fs::File::open(path)?;
+        let len = file.metadata()?.len();
+        Ok(Saved { file, len })
+    }
+
+    fn read(&self, start: u64, end: u64) -> std::io::Result<Vec<u8>> {
+        let mut buf = vec![0u8; (end - start) as usize];
+        let mut done = 0usize;
+        while done < buf.len() {
+            #[cfg(windows)]
+            let n = std::os::windows::fs::FileExt::seek_read(&self.file, &mut buf[done..], start + done as u64)?;
+            #[cfg(unix)]
+            let n = std::os::unix::fs::FileExt::read_at(&self.file, &mut buf[done..], start + done as u64)?;
+            if n == 0 {
+                return Err(std::io::ErrorKind::UnexpectedEof.into());
+            }
+            done += n;
+        }
+        Ok(buf)
     }
 }
 
 enum Entry {
     Live(Arc<Live>),
     /// Fully downloaded: the same bytes, on disk.
-    Disk { path: PathBuf, mime: &'static str },
+    Disk { path: PathBuf, saved: Arc<Saved>, mime: &'static str },
 }
 
 #[derive(Default)]
 struct Registry {
     entries: HashMap<String, Entry>,
-    /// Live keys, oldest first.
+    /// Every key, least recently read first.
     order: Vec<String>,
+}
+
+impl Registry {
+    /// `key` was just opened / read.
+    fn touch(&mut self, key: &str) {
+        if self.order.last().is_some_and(|k| k == key) {
+            return;
+        }
+        self.order.retain(|k| k != key);
+        self.order.push(key.to_owned());
+    }
+
+    fn forget(&mut self, key: &str) {
+        self.order.retain(|k| k != key);
+        if let Some(Entry::Live(l)) = self.entries.remove(key) {
+            l.cancel.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Keep at most [`MAX_LIVE`] downloads and [`MAX_OPEN`] streams: the
+    /// ones read longest ago go.
+    fn trim(&mut self) {
+        loop {
+            let live: Vec<&String> = self.order.iter().filter(|k| matches!(self.entries.get(*k), Some(Entry::Live(_)))).collect();
+            let victim = if live.len() > MAX_LIVE {
+                live.first().map(|k| (*k).clone())
+            } else if self.order.len() > MAX_OPEN {
+                self.order.first().cloned()
+            } else {
+                None
+            };
+            match victim {
+                Some(k) => self.forget(&k),
+                None => break,
+            }
+        }
+    }
 }
 
 struct Inner {
@@ -234,27 +345,33 @@ impl HlsFileServer {
         });
         {
             let mut reg = self.inner.registry.lock().unwrap_or_else(|e| e.into_inner());
-            reg.order.retain(|k| k != key);
-            reg.order.push(key.to_owned());
-            while reg.order.len() > MAX_LIVE {
-                let old = reg.order.remove(0);
-                if let Some(Entry::Live(l)) = reg.entries.remove(&old) {
-                    l.cancel.store(true, Ordering::Relaxed);
-                }
-            }
+            reg.forget(key);
             reg.entries.insert(key.to_owned(), Entry::Live(live.clone()));
+            reg.touch(key);
+            reg.trim();
         }
         let (tx, saved) = tokio::sync::oneshot::channel();
         let (inner, key_owned, mime) = (self.inner.clone(), key.to_owned(), container.mime());
         tokio::spawn(async move {
             let r = live.clone().download_all(&save_to).await;
-            if r.is_ok() {
-                let mut reg = inner.registry.lock().unwrap_or_else(|e| e.into_inner());
-                // still ours (not replaced by a newer open of the same key)
-                if matches!(reg.entries.get(&key_owned), Some(Entry::Live(l)) if Arc::ptr_eq(l, &live)) {
-                    reg.entries.insert(key_owned.clone(), Entry::Disk { path: save_to.clone(), mime });
-                    reg.order.retain(|k| *k != key_owned);
+            match &r {
+                Ok(()) => {
+                    let saved = Saved::open(&save_to);
+                    let mut reg = inner.registry.lock().unwrap_or_else(|e| e.into_inner());
+                    // still ours (not replaced by a newer open of the same key)
+                    if matches!(reg.entries.get(&key_owned), Some(Entry::Live(l)) if Arc::ptr_eq(l, &live)) {
+                        match saved {
+                            Ok(s) if s.len == live.total => {
+                                reg.entries.insert(key_owned.clone(), Entry::Disk { path: save_to.clone(), saved: Arc::new(s), mime });
+                            }
+                            // keep serving from memory
+                            Ok(s) => tracing::warn!(key = %key_owned, "saved stream is {} bytes, expected {}", s.len, live.total),
+                            Err(e) => tracing::warn!(key = %key_owned, "saved stream can't be opened: {e}"),
+                        }
+                    }
                 }
+                Err(e) if live.cancel.load(Ordering::Relaxed) => tracing::debug!(key = %key_owned, "HLS download stopped: {e}"),
+                Err(e) => tracing::warn!(key = %key_owned, "HLS download failed (still streaming on demand): {e}"),
             }
             let _ = tx.send(r.map(|()| save_to));
         });
@@ -277,6 +394,12 @@ impl HlsFileServer {
             None => false,
         };
         open.then(|| self.url_of(key))
+    }
+
+    /// Stop serving `key` (its source turned out bad); a later
+    /// [`Self::open`] starts afresh.
+    pub fn close(&self, key: &str) {
+        self.inner.registry.lock().unwrap_or_else(|e| e.into_inner()).forget(key);
     }
 }
 
@@ -427,22 +550,21 @@ async fn serve(State(inner): State<Arc<Inner>>, UrlPath((secret, key)): UrlPath<
     }
     enum Src {
         Live(Arc<Live>),
-        Disk(PathBuf, &'static str),
+        Disk(Arc<Saved>, &'static str),
     }
     let src = {
-        let reg = inner.registry.lock().unwrap_or_else(|e| e.into_inner());
-        match reg.entries.get(&key) {
+        let mut reg = inner.registry.lock().unwrap_or_else(|e| e.into_inner());
+        let src = match reg.entries.get(&key) {
             Some(Entry::Live(l)) => Src::Live(l.clone()),
-            Some(Entry::Disk { path, mime }) => Src::Disk(path.clone(), mime),
+            Some(Entry::Disk { saved, mime, .. }) => Src::Disk(saved.clone(), mime),
             None => return StatusCode::NOT_FOUND.into_response(),
-        }
+        };
+        reg.touch(&key);
+        src
     };
     let (total, mime) = match &src {
         Src::Live(l) => (l.total, l.mime),
-        Src::Disk(p, mime) => match tokio::fs::metadata(p).await {
-            Ok(m) => (m.len(), *mime),
-            Err(_) => return StatusCode::NOT_FOUND.into_response(),
-        },
+        Src::Disk(s, mime) => (s.len, *mime),
     };
     let (ranged, start, end_incl) = match parse_range(&headers) {
         Some((a, b)) => (true, a, b.unwrap_or(u64::MAX).min(total.saturating_sub(1))),
@@ -455,13 +577,22 @@ async fn serve(State(inner): State<Arc<Inner>>, UrlPath((secret, key)): UrlPath<
     let end = (end_incl + 1).min(start + MAX_RESPONSE);
     let body = match &src {
         Src::Live(l) => l.read(start, end).await,
-        Src::Disk(p, _) => read_file(p, start, end).await,
+        Src::Disk(s, _) => {
+            let s = s.clone();
+            match tokio::task::spawn_blocking(move || s.read(start, end)).await {
+                Ok(r) => r.map_err(Error::from),
+                Err(e) => Err(Error::Resolve(format!("read task: {e}"))),
+            }
+        }
     };
     let body = match body {
         Ok(b) => b,
         Err(e) => {
-            tracing::debug!("HLS file read failed: {e}");
-            return StatusCode::BAD_GATEWAY.into_response();
+            tracing::warn!(%key, start, "HLS file read failed: {e}");
+            // signed URLs that ran out never come back: tell the player to
+            // stop retrying and switch source
+            let gone = matches!(e, Error::Api { status: 401 | 403 | 404 | 410, .. });
+            return if gone { StatusCode::GONE } else { StatusCode::BAD_GATEWAY }.into_response();
         }
     };
     let status = if ranged { StatusCode::PARTIAL_CONTENT } else { StatusCode::OK };
@@ -475,14 +606,6 @@ async fn serve(State(inner): State<Arc<Inner>>, UrlPath((secret, key)): UrlPath<
         }
     }
     resp
-}
-
-async fn read_file(path: &Path, start: u64, end: u64) -> Result<Vec<u8>> {
-    let mut f = tokio::fs::File::open(path).await?;
-    f.seek(std::io::SeekFrom::Start(start)).await?;
-    let mut buf = vec![0u8; (end - start) as usize];
-    f.read_exact(&mut buf).await?;
-    Ok(buf)
 }
 
 #[cfg(test)]
@@ -511,6 +634,47 @@ mod tests {
         assert_eq!((ts, d.iter().sum::<u64>()), (1000, 24_500));
         let exact: Vec<Probed> = (0..2).map(|i| Probed { len: 1, timing: Some((48_000, 1000 + i)) }).collect();
         assert_eq!(timeline(&[1.0, 1.0], &exact), (48_000, vec![1000, 1001]));
+    }
+
+    #[test]
+    fn a_saved_stream_plays_on_after_its_file_is_deleted() {
+        let path = std::env::temp_dir().join(format!("scl-saved-{}.m4a", std::process::id()));
+        std::fs::write(&path, (0..=255u8).collect::<Vec<u8>>()).unwrap();
+        let saved = Saved::open(&path).unwrap();
+        assert_eq!(saved.len, 256);
+        std::fs::remove_file(&path).unwrap();
+        assert!(!path.exists());
+        assert_eq!(saved.read(250, 256).unwrap(), [250, 251, 252, 253, 254, 255]);
+        assert!(saved.read(250, 300).is_err());
+    }
+
+    #[test]
+    fn the_streams_read_longest_ago_are_closed_first() {
+        let live = || {
+            Entry::Live(Arc::new(Live {
+                http: reqwest::Client::new(),
+                head: Bytes::new(),
+                segments: Vec::new(),
+                total: 0,
+                mime: "audio/mp4",
+                cancel: AtomicBool::new(false),
+            }))
+        };
+        let mut reg = Registry::default();
+        for k in ["a", "b", "c"] {
+            reg.entries.insert(k.into(), live());
+            reg.touch(k);
+        }
+        // "a" is the one playing: it is read again, then two more streams open
+        reg.touch("a");
+        for k in ["d", "e"] {
+            reg.entries.insert(k.into(), live());
+            reg.touch(k);
+            reg.trim();
+        }
+        let mut open: Vec<&str> = reg.entries.keys().map(String::as_str).collect();
+        open.sort_unstable();
+        assert_eq!(open, ["a", "d", "e"], "the stream being read stays open");
     }
 
     #[test]

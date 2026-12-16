@@ -20,6 +20,7 @@ mod images;
 mod integrations;
 mod local_scan;
 mod logging;
+mod listen;
 mod lyrics;
 mod lyrics_extras;
 mod media_keys;

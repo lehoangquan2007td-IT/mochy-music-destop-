@@ -194,6 +194,8 @@ struct CallbackState {
 
 impl CallbackState {
     fn render<T: SizedSample + FromSample<f32>>(&mut self, data: &mut [T], info: &cpal::OutputCallbackInfo) {
+        // (every callback: the OS owns this thread and may hand us a new one)
+        crate::dsp::no_denormals();
         let link = &*self.link;
         link.callbacks.fetch_add(1, Ordering::Relaxed);
         let ts = info.timestamp();

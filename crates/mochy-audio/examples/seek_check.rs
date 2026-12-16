@@ -53,8 +53,17 @@ fn main() {
         let to = seeking.seek(SeekMode::Accurate, SeekTo::Time { time: Time::from(t), track_id: None }).unwrap();
         let took = t1.elapsed().as_secs_f64() * 1e3;
         let mut ok = true;
-        for _ in 0..200 {
-            let Ok(p) = seeking.next_packet() else { break };
+        // ~45 s: across several fragments after the seek
+        for _ in 0..2000 {
+            let p = match seeking.next_packet() {
+                Ok(p) => p,
+                Err(symphonia::core::errors::Error::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
+                Err(e) => {
+                    println!("   read after seek failed: {e}");
+                    ok = false;
+                    break;
+                }
+            };
             ok &= packets.get(&p.ts()) == Some(&hash(p.buf()));
         }
         let landed = tb.calc_time(to.actual_ts);
@@ -62,7 +71,7 @@ fn main() {
         if !ok || off.abs() > 0.5 {
             bad += 1;
         }
-        println!("seek {t:>5} s -> {:+.3} s off, {took:.1} ms, next 200 packets {}", off, if ok { "match" } else { "DIFFER" });
+        println!("seek {t:>5} s -> {:+.3} s off, {took:.1} ms, next 2000 packets {}", off, if ok { "match" } else { "DIFFER" });
     }
     println!("{}", if bad == 0 { "ALL OK" } else { "FAILED" });
 }

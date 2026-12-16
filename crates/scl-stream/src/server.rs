@@ -925,6 +925,7 @@ https://cf-media.sndcdn.com/a/seg-10.aac\n";
                 permalink_url: None,
                 streamable: true,
                 user_id: None,
+                preview: false,
             },
             stream: ResolvedStream {
                 track_id,
