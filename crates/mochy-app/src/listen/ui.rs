@@ -581,8 +581,6 @@ fn channel_cards(ui: &mut Ui, cx: &mut Ctx, list: &[WebChannel], salt: impl std:
 enum RowMode {
     /// Search / topic: a click plays that video (then "up next").
     Single,
-    /// Channel page: a click plays the list from there; no channel name.
-    Channel,
     /// Playlist page: numbered, a click plays the series from there.
     Series,
 }
@@ -638,7 +636,7 @@ fn video_row(ui: &mut Ui, cx: &mut Ctx, v: &WebVideo, songs: &Arc<Vec<Song>>, id
     let title_color = if is_current { widgets::accent_light(cx.accent) } else { TEXT };
     widgets::paint_text(ui, pos2(tx, cy - 20.0), &song.title, FontId::proportional(14.5), title_color, text_w);
     let mut sx = tx;
-    if mode != RowMode::Channel && !v.channel.is_empty() {
+    if !v.channel.is_empty() {
         let nr = widgets::paint_text(ui, pos2(sx, cy + 2.0), &v.channel, FontId::proportional(12.5), TEXT_DIM, (text_w * 0.5).max(60.0));
         if let Some(cid) = &v.channel_id {
             let r = ui.interact(nr, id.with("ch"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -666,12 +664,129 @@ fn video_row(ui: &mut Ui, cx: &mut Ctx, v: &WebVideo, songs: &Arc<Vec<Song>>, id
         } else {
             match mode {
                 RowMode::Single => cx.act(Action::PlaySong(song.clone())),
-                RowMode::Channel => cx.act(Action::PlayList { songs: songs.clone(), start: idx, shuffle: false }),
                 RowMode::Series => return true,
             }
         }
     }
     false
+}
+
+// ---------------------------------------------------------------------------
+// Video grid (channel page)
+// ---------------------------------------------------------------------------
+
+const GRID_GAP: Vec2 = vec2(16.0, 22.0);
+/// Narrowest grid card; sets how many columns fit (2–4).
+const GRID_MIN_CARD: f32 = 270.0;
+
+/// Columns for a grid `width` wide: 4 on wide windows, 3 on medium, 2 on narrow.
+fn grid_cols(width: f32) -> usize {
+    ((width + GRID_GAP.x) / (GRID_MIN_CARD + GRID_GAP.x)).floor().clamp(2.0, 4.0) as usize
+}
+
+/// Text wrapped to at most `rows` lines, the last one ending in "…".
+fn galley_rows(ui: &Ui, text: &str, font: FontId, color: Color32, max_w: f32, rows: usize) -> Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple(text.to_owned(), font, color, max_w.max(8.0));
+    job.wrap.max_rows = rows;
+    job.wrap.overflow_character = Some('…');
+    ui.painter().layout_job(job)
+}
+
+/// YouTube-style grid of the channel's videos: as many columns as fit, cards
+/// fill the width; a click plays the channel list from that video.
+fn video_grid(ui: &mut Ui, cx: &mut Ctx, list: &[WebVideo], songs: &Arc<Vec<Song>>, fr: &HashMap<String, f32>) {
+    let width = ui.available_width();
+    let cols = grid_cols(width);
+    let card_w = ((width - GRID_GAP.x * (cols - 1) as f32) / cols as f32).floor();
+    let thumb_h = (card_w * 9.0 / 16.0).round();
+    let title_font = FontId::proportional(14.5);
+    let meta_font = FontId::proportional(12.5);
+    let title_row = ui.painter().fonts_mut(|f| f.row_height(&title_font));
+    let meta_row = ui.painter().fonts_mut(|f| f.row_height(&meta_font));
+    let card_h = thumb_h + 10.0 + title_row * 2.0 + 4.0 + meta_row;
+    let n = list.len().min(songs.len());
+    let prev_spacing = ui.spacing().item_spacing.y;
+    ui.spacing_mut().item_spacing.y = GRID_GAP.y;
+    for row in 0..n.div_ceil(cols) {
+        let (row_rect, _) = ui.allocate_exact_size(vec2(width, card_h), Sense::hover());
+        // off-screen rows: no painting, no thumbnail requests
+        if !ui.is_rect_visible(row_rect) {
+            continue;
+        }
+        for c in 0..cols {
+            let idx = row * cols + c;
+            if idx >= n {
+                break;
+            }
+            let x = row_rect.left() + c as f32 * (card_w + GRID_GAP.x);
+            let rect = Rect::from_min_size(pos2(x, row_rect.top()), vec2(card_w, card_h));
+            grid_card(ui, cx, rect, thumb_h, &list[idx], songs, idx, fr.get(&songs[idx].id).copied());
+        }
+    }
+    ui.spacing_mut().item_spacing.y = prev_spacing;
+}
+
+/// One grid card: 16:9 thumbnail (duration, resume bar), a two-line title,
+/// "views · age". Same click / menu behaviour as a channel `video_row`.
+#[allow(clippy::too_many_arguments)]
+fn grid_card(ui: &mut Ui, cx: &mut Ctx, rect: Rect, thumb_h: f32, v: &WebVideo, songs: &Arc<Vec<Song>>, idx: usize, fraction: Option<f32>) {
+    let song = &songs[idx];
+    let id = ui.scope_id().with(("lgrid", idx, &song.id));
+    let resp = ui.interact(rect, id, Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    // "more" button beside the title (shown on hover), like the row's trailing one
+    let ty = rect.top() + thumb_h + 10.0;
+    let more_rect = Rect::from_min_size(pos2(rect.right() - 26.0, ty - 4.0), Vec2::splat(26.0));
+    let more_resp = ui.interact(more_rect, id.with("more"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let more_open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&more_resp));
+    let is_current = cx.current_id == Some(song.id.as_str());
+    let hovered = resp.hovered() || resp.context_menu_opened() || more_resp.hovered() || more_open;
+
+    // hover / now-playing backdrop
+    let bg_a = if hovered { 12 } else if is_current { 6 } else { 0 };
+    if bg_a > 0 {
+        ui.painter().rect_filled(rect.expand(6.0), CornerRadius::same(12), Color32::from_white_alpha(bg_a));
+    }
+    let lift = ui.ctx().animate_bool_with_time(id.with("lift"), hovered, 0.12);
+    let thumb = Rect::from_min_size(rect.min - vec2(0.0, 3.0 * lift), vec2(rect.width(), thumb_h));
+    let tex = crate::images::song_src(song).and_then(|s| cx.images.get(&s, THUMB_PX));
+    let radius = (cx.radius * 0.8).max(8.0);
+    widgets::paint_artwork(ui, thumb, tex.as_ref(), radius);
+    if hovered || is_current {
+        ui.painter().rect_filled(thumb, CornerRadius::same(radius as u8), Color32::from_black_alpha(90));
+        let c = thumb.center();
+        ui.painter().circle_filled(c, 22.0, Color32::from_black_alpha(150));
+        let icon = if is_current && cx.playing { Icon::Pause } else { Icon::Play };
+        icons::paint(ui.painter(), Rect::from_center_size(c, Vec2::splat(20.0)), icon, Color32::WHITE);
+    }
+    paint_thumb_extras(ui, thumb, song, fraction, cx.accent);
+
+    if hovered {
+        if more_resp.hovered() || more_open {
+            ui.painter().circle_filled(more_rect.center(), 13.0, Color32::from_white_alpha(18));
+        }
+        icons::paint(ui.painter(), more_rect.shrink(6.0), Icon::More, TEXT);
+    }
+
+    let text_w = rect.width() - 30.0;
+    let title_color = if is_current { widgets::accent_light(cx.accent) } else { TEXT };
+    let title = galley_rows(ui, &song.title, FontId::proportional(14.5), title_color, text_w, 2);
+    let title_h = title.size().y;
+    ui.painter().galley(pos2(rect.left(), ty), title, title_color);
+    let meta = video_sub(v, false);
+    if !meta.is_empty() {
+        widgets::paint_text(ui, pos2(rect.left(), ty + title_h + 4.0), &meta, FontId::proportional(12.5), TEXT_DIM, text_w);
+    }
+
+    egui::Popup::menu(&more_resp).show(|ui| video_menu(ui, cx, song, false));
+    resp.context_menu(|ui| video_menu(ui, cx, song, false));
+
+    if resp.clicked() {
+        if is_current {
+            cx.act(Action::Toggle);
+        } else {
+            cx.act(Action::PlayList { songs: songs.clone(), start: idx, shuffle: false });
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -733,9 +848,7 @@ pub fn channel_page(ui: &mut Ui, cx: &mut Ctx, st: &ListenState, id: &str) {
                 return;
             }
             let fr = store::fractions(slot.songs.iter().map(|s| s.id.as_str()));
-            for (i, v) in slot.list.iter().enumerate() {
-                video_row(ui, cx, v, &slot.songs, i, &fr, RowMode::Channel);
-            }
+            video_grid(ui, cx, &slot.list, &slot.songs, &fr);
             if slot.continuation.is_some() && shelves::load_more_sentinel(ui, slot.loading_more) {
                 act(cx, ListenAction::ChannelMore(id.to_string()));
             }

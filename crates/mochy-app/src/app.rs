@@ -58,6 +58,16 @@ pub fn run(rt: tokio::runtime::Handle, instance: Option<crate::tray::Instance>) 
             [1280.0, 820.0]
         })
         .with_maximized(settings.misc.window_maximized);
+    // Debug screenshots: `MOCHY_SHOTS_SIZE=1900x1000` picks the window size.
+    if cfg!(debug_assertions)
+        && std::env::var_os("MOCHY_SHOTS").is_some()
+        && let Some((w, h)) = std::env::var("MOCHY_SHOTS_SIZE").ok().and_then(|s| {
+            let (w, h) = s.split_once('x')?;
+            Some((w.trim().parse::<f32>().ok()?, h.trim().parse::<f32>().ok()?))
+        })
+    {
+        vp = vp.with_inner_size([w, h]).with_maximized(false);
+    }
     if let Some(icon) = load_icon() {
         vp = vp.with_icon(Arc::new(icon));
     }
@@ -2206,7 +2216,8 @@ impl MochyApp {
             ("listen", Route::Listen, 10.0),
             ("listen_chinese", Route::Listen, 12.0),
             ("listen_chinese2", Route::Listen, 3.0),
-            ("listen_channel", Route::ListenChannel("UCff5IhR2h6P0YlqxW8tLMTg".into()), 8.0),
+            ("listen_channel", Route::ListenChannel(std::env::var("MOCHY_SHOTS_CHANNEL").unwrap_or_else(|_| "UCff5IhR2h6P0YlqxW8tLMTg".into())), 8.0),
+            ("listen_channel_scrolled", Route::ListenChannel(std::env::var("MOCHY_SHOTS_CHANNEL").unwrap_or_else(|_| "UCff5IhR2h6P0YlqxW8tLMTg".into())), 4.0),
             ("listen_playlist", Route::ListenPlaylist("PL6ohHrHbM3xUJpydjDRfWrQLe78ciginM".into()), 8.0),
             // ---- settings hub ----
             ("settings_playback", Route::SettingsPage(crate::nav::SettingsPage::Playback), 3.0),
@@ -2304,6 +2315,8 @@ fn search_shot_setup(ctx: &egui::Context, name: &str, st: &mut SearchState, data
                 // the YouTube audio tab scrolled to its Chinese story block
                 "listen_chinese" => 2050.0,
                 "listen_chinese2" => 2750.0,
+                // the channel page's video grid, a few rows down
+                "listen_channel_scrolled" => 900.0,
                 _ => 0.0,
             };
             crate::pages::search::SHOT_SCROLL.store(scroll.to_bits(), std::sync::atomic::Ordering::Relaxed);

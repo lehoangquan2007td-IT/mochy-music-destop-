@@ -7,6 +7,8 @@
 //! TVHTML5), deciphered signatures and a solved `n` on every candidate URL —
 //! all through the JS helper ([`crate::js`]). Every URL, whichever client
 //! minted it, must pass the same ranged-GET validation at its last byte.
+//! VISIONOS URLs that fail it are retried with a fresh VISIONOS visitor id
+//! (googlevideo cuts off some visitor ids on every video).
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -20,6 +22,19 @@ use crate::{BOT_CHECK_REST, CodecPreference, StreamCandidate, StreamResult, YtmC
 
 /// How many candidates of one client response are probed before moving on.
 const CANDIDATES_PROBED_PER_CLIENT: usize = 2;
+
+/// googlevideo decides per *visitor id* whether a VISIONOS URL serves the
+/// whole file or 403s past the first ~1 MB: roughly a third of freshly minted
+/// ids are cut off on every video, for as long as they are used. So when a
+/// client with its own visitor id gets only cut-off URLs, it is asked again
+/// with a fresh id (which then stays cached) up to this many times.
+const CUT_OFF_FRESH_VISITOR_RETRIES: usize = 3;
+
+/// Whether a client whose URLs were all cut off is asked again with a fresh
+/// visitor id (`retries_done` = fresh ids already tried for this cut-off).
+pub(crate) fn retry_cut_off_with_fresh_visitor(client: &ClientSpec, retries_done: usize) -> bool {
+    client.own_visitor_id && retries_done < CUT_OFF_FRESH_VISITOR_RETRIES
+}
 
 /// Extra player-request fields for the web/TV clients.
 #[derive(Debug, Default, Clone)]
@@ -137,6 +152,7 @@ impl YtmClient {
             match req.try_clone().expect("GET without body is clonable").send().await {
                 Ok(resp) => {
                     let code = resp.status().as_u16();
+                    tracing::debug!(target: "mochy_innertube::stream", code, offset, len = ?content_length, "stream url probe");
                     return resp.status().is_success() || (code == 416 && content_length.is_none());
                 }
                 Err(e) if attempt == 0 && (e.is_timeout() || e.is_connect()) => continue,
@@ -251,6 +267,9 @@ impl YtmClient {
         let mut po_tokens: Option<Option<PoTokens>> = None;
 
         let mut order: Vec<ClientSpec> = walk.to_vec();
+        // Fresh visitor ids tried after cut-off URLs (own-visitor clients only).
+        let mut cut_off_retries = 0;
+        let mut fresh_visitor = false;
         let mut i = 0;
         while i < order.len() {
             let client = order[i];
@@ -297,7 +316,8 @@ impl YtmClient {
                 }
             }
 
-            let mut resp = match self.player_inner(&client, video_id, false, &extras).await {
+            let fresh = std::mem::take(&mut fresh_visitor);
+            let mut resp = match self.player_inner(&client, video_id, fresh, &extras).await {
                 Ok(r) => r,
                 Err(YtmError::RateLimited) => return Err(YtmError::RateLimited),
                 Err(e) => {
@@ -370,6 +390,17 @@ impl YtmClient {
                     return Ok(StreamResult::from_candidate(best, rest, headers, client.name.to_string(), expires));
                 }
             }
+            if retry_cut_off_with_fresh_visitor(&client, cut_off_retries) {
+                cut_off_retries += 1;
+                tracing::info!(
+                    target: "mochy_innertube::stream",
+                    %video_id, client = client.name, retry = cut_off_retries,
+                    "stream walk: stream cut off, asking again with a fresh visitor id"
+                );
+                fresh_visitor = true;
+                i -= 1;
+                continue;
+            }
             note(&mut failures, "stream cut off".into());
         }
 
@@ -433,6 +464,16 @@ mod tests {
         assert_eq!(skip_reason(&VISIONOS, false, true, true), Some("resting after bot check"));
         assert_eq!(skip_reason(&WEB_REMIX, true, true, false), Some("no JS helper"));
         assert_eq!(skip_reason(&IPADOS, false, true, false), None);
+    }
+
+    #[test]
+    fn cut_off_retries_only_own_visitor_clients_a_bounded_number_of_times() {
+        let tries = |c: &ClientSpec| (0..10).take_while(|&n| retry_cut_off_with_fresh_visitor(c, n)).count();
+        assert_eq!(tries(&VISIONOS), CUT_OFF_FRESH_VISITOR_RETRIES);
+        // Clients on the shared web visitor id gain nothing from a fresh one.
+        for c in [IPADOS, ANDROID_VR_1_61_48, WEB_REMIX, WEB, TVHTML5, MOBILE] {
+            assert_eq!(tries(&c), 0, "{}", c.name);
+        }
     }
 
     #[test]

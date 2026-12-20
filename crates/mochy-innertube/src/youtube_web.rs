@@ -394,9 +394,11 @@ fn results_root(resp: &Value) -> &Value {
     if !secondary.is_null() {
         return secondary;
     }
-    // (a continuation answer also carries an empty `contents`)
+    // (a continuation answer also carries an empty `contents`). Signed in, a
+    // channel page also has `onResponseReceivedActions`, but holding only a
+    // `resetChannelUnreadCountCommand` — the videos stay in `contents`.
     for k in ["onResponseReceivedActions", "onResponseReceivedCommands", "onResponseReceivedEndpoints"] {
-        if !resp[k].is_null() {
+        if has_continuation_items(&resp[k]) {
             return &resp[k];
         }
     }
@@ -404,6 +406,18 @@ fn results_root(resp: &Value) -> &Value {
         return &resp["contents"];
     }
     resp
+}
+
+/// Whether an `onResponseReceived*` list carries items (a continuation /
+/// reload), not just side commands.
+fn has_continuation_items(v: &Value) -> bool {
+    v.as_array().is_some_and(|a| {
+        a.iter().any(|x| {
+            ["appendContinuationItemsAction", "reloadContinuationItemsCommand"]
+                .iter()
+                .any(|k| x[*k]["continuationItems"].as_array().is_some_and(|i| !i.is_empty()))
+        })
+    })
 }
 
 /// A search / continuation response → page.
@@ -587,6 +601,22 @@ impl YtmClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn side_commands_do_not_hide_contents() {
+        // signed-in channel page: a lone unread-count reset next to the videos
+        let resp = json!({
+            "contents": { "x": 1 },
+            "onResponseReceivedActions": [{ "resetChannelUnreadCountCommand": { "channelId": "UCx" } }],
+        });
+        assert_eq!(results_root(&resp), &resp["contents"]);
+        // a real continuation answer still wins over its empty `contents`
+        let more = json!({
+            "contents": {},
+            "onResponseReceivedActions": [{ "appendContinuationItemsAction": { "continuationItems": [{ "y": 1 }] } }],
+        });
+        assert_eq!(results_root(&more), &more["onResponseReceivedActions"]);
+    }
 
     fn video_lockup(id: &str, title: &str, rows: Value, dur: Option<&str>) -> Value {
         let badges = match dur {
